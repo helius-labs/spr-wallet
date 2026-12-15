@@ -2040,21 +2040,15 @@ fn unattested_spend_between_v1_and_v2_size_boundaries_reaches_prover() {
         transaction: tx.encrypt(&wallet.keys).unwrap(),
         settlement_transfers: settlements,
     };
-    let sub = spr_client::Submission::new(&signed, payer, wallet.keys.nullifier_key());
     let size = |attested: bool| {
-        let mut proof = spr_client::InstructionProof::placeholder(
-            spr_interface::instruction::instruction_data::transact::TransactProof::zeroed(),
-        );
-        if !attested {
-            proof.attestation = None;
-        }
-        let solana_message::VersionedMessage::V1(v1) = sub
-            .placeholder_message(wallet.client.compute_budget(), proof)
-            .unwrap()
-        else {
-            panic!("expected v1 message");
-        };
-        spr_client::TransactionSize::of(&v1).unwrap()
+        crate::prepare::placeholder_size(
+            &signed,
+            payer,
+            &[],
+            wallet.client.compute_budget(),
+            attested,
+        )
+        .unwrap()
     };
     let v1 = size(false);
     let v2 = size(true);

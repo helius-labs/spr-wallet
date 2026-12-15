@@ -3,21 +3,23 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use solana_message::VersionedMessage;
+use solana_instruction::Instruction;
+use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
 use spr_client::{
-    compile_message,
+    assemble, compile_message, transaction_size,
     user_registry::{
         fetch_user_record_optional_checked, resolved_address_from_record,
         set_merge_encryption_instruction,
     },
     BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, InstructionProof,
-    MergeSubmission, Rpc, SignedPrivateTransaction, Submission, TransactionSize, UnsignedMessage,
-    MERGE_CU_LIMIT,
+    MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc, SignedPrivateTransaction,
+    SpendProof, Submission, TransactionSize, UnsignedMessage, MERGE_CU_LIMIT,
+    NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_instruction::instruction::{
     AssetDeposit, CreateAssociatedTokenAccount, CreateSplInterface, Deposit, DepositAsset,
-    DepositSplAccounts,
+    DepositSplAccounts, Transact,
 };
 use spr_interface::{
     instruction::instruction_data::transact::TransactProof, pda, state::ProtocolConfig,
@@ -30,6 +32,7 @@ use spr_transaction::{
         transact::ConfidentialTransaction,
     },
     is_spend_eligible, max_spend_inputs_for_outputs, select_merge, select_spend_with_limit,
+    utxo::SppProofInputUtxo,
     TransactionError, WalletUtxo,
 };
 use spr_user_registry_interface::{
@@ -300,15 +303,20 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             transaction: tx.encrypt(&self.keys)?,
             settlement_transfers: settlements,
         };
+        if !placeholder_size(
+            &signed,
+            payer,
+            &setup,
+            budget,
+            self.client.expects_proof_attestation(),
+        )?
+        .fits()
+        {
+            return Err(WalletError::TransactionTooLarge);
+        }
         let submission = Submission::new(&signed, payer, self.keys.nullifier_key())
             .with_setup_instructions(setup)
             .with_compute_budget(budget);
-        let mut placeholder_proof = InstructionProof::placeholder(TransactProof::zeroed());
-        if !self.client.expects_proof_attestation() {
-            placeholder_proof.attestation = None;
-        }
-        let placeholder = submission.placeholder_message(budget, placeholder_proof)?;
-        check_v1_size(&placeholder)?;
 
         let unsigned = submission.finish_unsigned_sync(&self.client)?;
         check_v1_size(&unsigned.message)?;
@@ -719,11 +727,89 @@ fn validate_payments(payments: &[Payment]) -> Result<u64, WalletError> {
     })
 }
 
+pub(crate) fn placeholder_size(
+    signed: &SignedPrivateTransaction,
+    payer: Pubkey,
+    setup: &[Instruction],
+    budget: ComputeBudgetConfig,
+    attested: bool,
+) -> Result<TransactionSize, WalletError> {
+    let mut proof = InstructionProof::placeholder(TransactProof::zeroed());
+    if !attested {
+        proof.attestation = None;
+    }
+    let (spends, padding) = placeholder_witnesses(&signed.transaction.input_utxos);
+    let assembled = assemble(signed.transaction.clone(), &spends, &padding)?;
+    let transact = Transact {
+        payer,
+        input_trees: assembled
+            .input_tree_ids
+            .iter()
+            .copied()
+            .map(pda::tree)
+            .collect(),
+        output_tree: pda::tree(signed.transaction.output_tree_id),
+        owner_signers: signed.transaction.owner_signer_pubkeys()?,
+        interface_transfer_accounts: signed.settlement_transfers.clone(),
+        data: assembled.with_proof(proof),
+    };
+    let mut instructions = Vec::with_capacity(setup.len() + 1);
+    instructions.extend_from_slice(setup);
+    instructions.push(transact.instruction());
+    Ok(transaction_size(&payer, &instructions, budget)?)
+}
+
+fn placeholder_witnesses(
+    inputs: &[SppProofInputUtxo],
+) -> (Vec<SpendProof>, Vec<NonInclusionProof>) {
+    let context = |input: &SppProofInputUtxo| MerkleContext {
+        tree_type: 0,
+        tree: pda::tree(input.tree_id),
+    };
+    let nullifier = |input: &SppProofInputUtxo| NonInclusionProof {
+        leaf: input.nullifier,
+        merkle_context: context(input),
+        path: vec![[0; 32]; NULLIFIER_TREE_HEIGHT],
+        low_element: [0; 32],
+        low_element_index: 0,
+        high_element: [0; 32],
+        high_element_index: 0,
+        root: [0; 32],
+        root_seq: 0,
+        root_index: 0,
+    };
+    let (spent, padding): (Vec<_>, Vec<_>) =
+        inputs.iter().partition(|input| input.requires_inclusion());
+    let spends = spent
+        .into_iter()
+        .map(|input| SpendProof {
+            state: MerkleProof {
+                leaf: input.utxo_hash,
+                merkle_context: context(input),
+                path: vec![[0; 32]; STATE_TREE_HEIGHT],
+                leaf_index: input.leaf_index,
+                root: [0; 32],
+                root_seq: 0,
+                root_index: 0,
+            },
+            nullifier: nullifier(input),
+        })
+        .collect();
+    (spends, padding.into_iter().map(nullifier).collect())
+}
+
 pub(crate) fn check_v1_size(message: &VersionedMessage) -> Result<(), WalletError> {
+    const SIGNATURE_LEN: usize = 64;
+    const VERSION_PREFIX_LEN: usize = 1;
     let VersionedMessage::V1(v1) = message else {
         return Err(ClientError::UnsupportedTransactionVersion.into());
     };
-    if !TransactionSize::of(v1)?.fits() {
+    let bytes = usize::from(v1.header.num_required_signatures)
+        .checked_mul(SIGNATURE_LEN)
+        .and_then(|s| s.checked_add(VERSION_PREFIX_LEN))
+        .and_then(|s| s.checked_add(v1.size()))
+        .ok_or(WalletError::TransactionTooLarge)?;
+    if bytes > v1::MAX_TRANSACTION_SIZE || v1.account_keys.len() > usize::from(v1::MAX_ADDRESSES) {
         return Err(WalletError::TransactionTooLarge);
     }
     Ok(())

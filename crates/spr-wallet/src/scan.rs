@@ -2,7 +2,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
-use spr_client::{BlockingIndexer, BlockingRpc, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
+use spr_client::{
+    BlockingIndexer, BlockingRpc, ClientError, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult,
+};
 use spr_event::OutputDataEncoding;
 use spr_transaction::{
     is_spend_eligible, max_spendable_amount, serialization::scheme::EncryptedScheme, AssetRegistry,
@@ -153,13 +155,39 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
     pub(crate) fn scan_raw(&self) -> Result<UtxoScanResult, WalletError> {
         let caught_up = self.caught_up()?;
-        let registry = self.state().assets.registry.clone();
-        let scan = UtxoScan::new(&self.keys, &registry)
+        let finalized_slot = match self.client.get_finalized_slot() {
+            Ok(slot) => Some(slot),
+            Err(ClientError::UnsupportedRpcMethod(_)) => None,
+            Err(err) => return Err(err.into()),
+        };
+        let (registry, checkpoint) = {
+            let state = self.state();
+            (state.assets.registry.clone(), state.scan_checkpoint.clone())
+        };
+        let mut scan = UtxoScan::new(&self.keys, &registry)
             .with_indexer_config(caught_up)
-            .with_asset_discovery()
-            .fetch(&self.client);
-        self.state().assets.learn(&scan);
-        Ok(scan?)
+            .with_asset_discovery();
+        if let Some(finalized) = finalized_slot {
+            scan = scan.with_finalized_slot(finalized);
+        }
+        if let Some(checkpoint) = &checkpoint {
+            scan = scan.resuming(checkpoint);
+        }
+        let result = scan.fetch(&self.client);
+        let mut state = self.state();
+        state.assets.learn(&result);
+        if let Ok(scan) = &result {
+            if let Some(next) = &scan.checkpoint {
+                let advance = state
+                    .scan_checkpoint
+                    .as_ref()
+                    .is_none_or(|prev| next.through >= prev.through);
+                if advance {
+                    state.scan_checkpoint = Some(next.clone());
+                }
+            }
+        }
+        Ok(result?)
     }
 
     pub(crate) fn caught_up(&self) -> Result<IndexerRpcConfig, WalletError> {

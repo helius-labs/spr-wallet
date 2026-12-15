@@ -5,6 +5,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use http::{HeaderMap, StatusCode};
+use serde_json::json;
 use solana_account::Account;
 use solana_hash::Hash;
 use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
@@ -15,9 +17,10 @@ use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_error::TransactionError as ChainError;
 use solana_transaction_status_client_types::{TransactionConfirmationStatus, TransactionStatus};
+use spr_api::{ApiError, BlockingHttpClient, HttpRequest, HttpResponse};
 use spr_client::{
     compile_message,
-    prover::{Proof, ProveRequest, Prover},
+    prover::known_proving_keys,
     rpc::{
         Context, EncryptedUtxoMatch, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,
         GetNonInclusionProofsResponse, GetShieldedTransactionsByNullifiersResponse,
@@ -25,8 +28,8 @@ use spr_client::{
         GetUserRecordsResponse, HistoryFilters, IndexedShieldedTransaction, MerkleContext,
         MerkleProof, NonInclusionProof, PaginationToken, TransactionEvents, TransactionOutputs,
     },
-    ClientError, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, Rpc, SprClient,
-    UnsignedMessage, WitnessReader,
+    ClientError, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, ProofDataSource,
+    ProverClient, Rpc, SprClient, UnsignedMessage, WitnessReader,
 };
 use spr_interface::{
     error::ShieldedPoolError,
@@ -58,12 +61,14 @@ const SLOT: u64 = 10;
 const TREE: u16 = 2;
 const LAST_VALID_BLOCK_HEIGHT: u64 = 100;
 
-type ProverHook = Arc<dyn Fn(&dyn ProveRequest) -> Result<Proof, ClientError> + Send + Sync>;
+type ProverHook = Arc<dyn Fn(&HttpRequest) -> Result<HttpResponse, ApiError> + Send + Sync>;
 
 #[derive(Default)]
 struct MockState {
     pause_read: Option<(Arc<Barrier>, Arc<Barrier>)>,
     slot: u64,
+    finalized_slot: Option<u64>,
+    scan_floors: Vec<Option<u64>>,
     block_height: u64,
     accounts: HashMap<Pubkey, Account>,
     program_accounts: HashMap<Pubkey, Vec<(Pubkey, Account)>>,
@@ -88,6 +93,12 @@ enum SendBehavior {
 #[derive(Clone)]
 struct MockBackend(Arc<Mutex<MockState>>);
 
+impl std::fmt::Debug for MockBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MockBackend")
+    }
+}
+
 impl MockBackend {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(MockState {
@@ -104,12 +115,12 @@ impl MockBackend {
 
 impl WitnessReader for MockBackend {}
 
-impl Prover for MockBackend {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
+impl BlockingHttpClient for MockBackend {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         let hook = self.state().prover_hook.clone();
         match hook {
-            Some(hook) => hook(request),
-            None => Ok(invalid_proof()),
+            Some(hook) => hook(&request),
+            None => Ok(invalid_proof_response(&request)),
         }
     }
 }
@@ -161,6 +172,12 @@ impl Rpc for MockBackend {
 
     fn get_slot(&self) -> Result<u64, ClientError> {
         Ok(self.state().slot)
+    }
+
+    fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        self.state()
+            .finalized_slot
+            .ok_or(ClientError::UnsupportedRpcMethod("get_finalized_slot"))
     }
 
     fn process_transaction(
@@ -217,17 +234,35 @@ impl Rpc for MockBackend {
         _tags: Vec<[u8; 32]>,
         _pagination_token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         _config: Option<IndexerRpcConfig>,
     ) -> Result<GetEncryptedUtxosByTagsResponse, ClientError> {
-        let state = self.state();
+        let mut state = self.state();
+        state.scan_floors.push(filters.slot.gt);
+        let data = state
+            .encrypted_utxos
+            .iter()
+            .filter_map(|item| {
+                let outputs: Vec<_> = item
+                    .outputs
+                    .iter()
+                    .filter(|out| filters.slot.gt.is_none_or(|gt| out.slot > gt))
+                    .cloned()
+                    .collect();
+                (!outputs.is_empty()).then_some(TransactionOutputs {
+                    signature: item.signature,
+                    slot: item.slot,
+                    outputs,
+                })
+            })
+            .collect();
         Ok(GetEncryptedUtxosByTagsResponse {
             context: Context {
                 block_time: 0,
                 slot: state.slot,
             },
             output_tree_id: Some(TREE),
-            data: state.encrypted_utxos.clone(),
+            data,
             pagination_token: None,
         })
     }
@@ -237,10 +272,11 @@ impl Rpc for MockBackend {
         _tags: Vec<[u8; 32]>,
         _pagination_token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         _config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByTagsResponse, ClientError> {
-        let state = self.state();
+        let mut state = self.state();
+        state.scan_floors.push(filters.slot.gt);
         Ok(GetShieldedTransactionsByTagsResponse {
             context: Context {
                 block_time: 0,
@@ -257,17 +293,35 @@ impl Rpc for MockBackend {
         _nullifiers: Vec<[u8; 32]>,
         _pagination_token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         _config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByNullifiersResponse, ClientError> {
         let mut state = self.state();
+        state.scan_floors.push(filters.slot.gt);
+        let data = state
+            .nullifier_txs
+            .iter()
+            .filter_map(|item| {
+                let events: Vec<_> = item
+                    .events
+                    .iter()
+                    .filter(|ev| filters.slot.gt.is_none_or(|gt| ev.slot > gt))
+                    .cloned()
+                    .collect();
+                (!events.is_empty()).then_some(TransactionEvents {
+                    signature: item.signature,
+                    slot: item.slot,
+                    events,
+                })
+            })
+            .collect();
         let reply = GetShieldedTransactionsByNullifiersResponse {
             context: Context {
                 block_time: 0,
                 slot: state.slot,
             },
             output_tree_id: Some(TREE),
-            data: state.nullifier_txs.clone(),
+            data,
             pagination_token: None,
         };
         let pause = state.pause_read.take();
@@ -395,25 +449,48 @@ fn fast_poll() -> IndexerPollConfig {
     }
 }
 
+fn test_client(backend: &MockBackend) -> SprClient<MockBackend, MockBackend> {
+    let prover = ProverClient::with_client("http://127.0.0.1:1".into(), backend.clone());
+    SprClient::new(backend.clone(), backend.clone(), prover)
+        .with_proof_data_source(ProofDataSource::Client)
+}
+
 fn open_wallet(signer: &Keypair, backend: &MockBackend) -> TestWallet {
-    let client = SprClient::with_prover(backend.clone(), backend.clone(), backend.clone())
-        .with_indexer_poll_config(fast_poll());
+    let client = test_client(backend).with_indexer_poll_config(fast_poll());
     let owner = signer.pubkey();
     let sig = signer.sign_message(&derivation_message(&owner));
     Wallet::from_derivation_signature(owner, sig.as_ref(), client).unwrap()
 }
 
-fn invalid_proof() -> Proof {
+fn invalid_proof_response(request: &HttpRequest) -> HttpResponse {
     // Valid BN254 generator points (compress cleanly), bogus Groth16 pairing.
-    let mut a = [0u8; 64];
-    a[31] = 1;
-    a[63] = 2;
-    Proof {
-        a,
-        b: [0u8; 128],
-        c: a,
-        commitment: None,
-        attestation: None,
+    let stem = request
+        .url
+        .split('?')
+        .next()
+        .unwrap_or(&request.url)
+        .rsplit('/')
+        .next()
+        .expect("prove URL");
+    let name = format!("{stem}.key");
+    let sha256 = known_proving_keys()
+        .find(|(known, _)| *known == name)
+        .map(|(_, sha256)| hex::encode(sha256))
+        .expect("known proving key");
+    let body = json!({
+        "proof": {
+            "ar": ["0x1", "0x2"],
+            "bs": [["0x0", "0x0"], ["0x0", "0x0"]],
+            "krs": ["0x1", "0x2"],
+            "provingKeySha256": sha256,
+        }
+    })
+    .to_string()
+    .into_bytes();
+    HttpResponse {
+        status: StatusCode::OK,
+        headers: HeaderMap::new(),
+        body,
     }
 }
 
@@ -694,23 +771,16 @@ fn prepare_reserved_tx(
         accounts,
         data: vec![1, 2, 3],
     };
-    let message = compile_message(
+    let unsigned = UnsignedMessage::compile(
         &payer,
-        &[ix],
-        Hash::new_from_array([9; 32]),
+        vec![ix],
+        (Hash::new_from_array([9; 32]), last_valid_block_height),
         ComputeBudgetConfig::for_instruction_count(1),
     )
     .unwrap();
     let mut state = wallet.state();
     let id = state.begin_preparing(wallet.id, spends);
-    state.finish_preparing(
-        id,
-        operation,
-        UnsignedMessage {
-            message,
-            last_valid_block_height,
-        },
-    )
+    state.finish_preparing(id, operation, unsigned)
 }
 
 fn solana_rpc_tx_error(chain_err: ChainError) -> ClientError {
@@ -732,7 +802,7 @@ fn keys_derive_export_import_and_reject_mismatches() {
     assert_eq!(wallet.owner(), signer.pubkey());
 
     // Wrong length, wrong message, and wrong signer are rejected.
-    let client = || SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    let client = || test_client(&backend);
     assert_eq!(
         Wallet::from_derivation_signature(signer.pubkey(), &[1, 2, 3], client()).err(),
         Some(WalletError::InvalidDerivationSignature)
@@ -1123,7 +1193,11 @@ fn prepare_spend_rejects_invalid_proof_and_releases_reserved_inputs() {
 
     // Malformed proof maps to ProofMalformed and also releases inputs.
     backend.state().prover_hook = Some(Arc::new(|_| {
-        Err(ClientError::ProofParse("bad proof json".into()))
+        Ok(HttpResponse {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body: b"not json".to_vec(),
+        })
     }));
     let err = wallet
         .prepare_spend(
@@ -1163,10 +1237,10 @@ fn concurrent_prepare_spend_blocks_double_selection_and_picks_disjoint_utxos() {
     {
         let entered = Arc::clone(&entered);
         let release = Arc::clone(&release);
-        backend.state().prover_hook = Some(Arc::new(move |_| {
+        backend.state().prover_hook = Some(Arc::new(move |req| {
             entered.wait();
             release.wait();
-            Ok(invalid_proof())
+            Ok(invalid_proof_response(req))
         }));
     }
 
@@ -1206,9 +1280,9 @@ fn concurrent_prepare_spend_blocks_double_selection_and_picks_disjoint_utxos() {
     let both_proving = Arc::new(Barrier::new(2));
     {
         let both_proving = Arc::clone(&both_proving);
-        backend.state().prover_hook = Some(Arc::new(move |_| {
+        backend.state().prover_hook = Some(Arc::new(move |req| {
             both_proving.wait();
-            Ok(invalid_proof())
+            Ok(invalid_proof_response(req))
         }));
     }
     let threads: Vec<_> = (0..2)
@@ -1835,7 +1909,7 @@ fn wallet_new_rejects_mismatched_nullifier_key() {
         NullifierKey::from_secret([42; 31]),
     )
     .unwrap();
-    let client = SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    let client = test_client(&backend);
     assert_eq!(
         Wallet::new(signer.pubkey(), keys, client).err(),
         Some(WalletError::InvalidWalletKeys)
@@ -1859,7 +1933,7 @@ fn export_and_import_preserve_retired_viewing_keys() {
         wallet.keys.nullifier_key().clone(),
     )
     .unwrap();
-    let client = || SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    let client = || test_client(&backend);
     let rotated = Wallet::new(signer.pubkey(), keys, client()).unwrap();
     let exported = rotated.export_keys();
     assert_eq!(exported.retired_viewing_private_keys.len(), 1);
@@ -1917,8 +1991,8 @@ fn concurrent_prepare_rescans_when_reservation_settles_mid_scan() {
         .insert(sig, indexed_response(SLOT + 1, SLOT + 1, sig));
     assert!(wallet.submit(pending.id(), &[sig]).unwrap().is_final());
     backend.state().prover_hook = Some(Arc::new(|_| {
-        Err(ClientError::Rpc(
-            "reached prover with spent input".to_string(),
+        Err(ApiError::HttpClient(
+            "reached prover with spent input".into(),
         ))
     }));
     resume.wait();
@@ -2440,4 +2514,45 @@ fn reported_maximum_survives_a_larger_input_on_a_third_tree() {
     assert_eq!(prepare_max(), WalletError::ProofInvalid);
     add_deposit_on_tree(&backend, &wallet, Mint::SOL, 801, 19, 2, 0);
     assert_eq!(prepare_max(), WalletError::ProofInvalid);
+}
+
+#[test]
+fn wallet_scan_resumes_from_finalized_checkpoint() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    backend.state().slot = 20;
+    backend.state().finalized_slot = Some(10);
+    let wallet = open_wallet(&signer, &backend);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+
+    // First scan fetches full history (floor = None) and saves a finalized checkpoint at slot 10.
+    let first = wallet.scan().unwrap();
+    assert_eq!(first.balance(SOL_MINT), 1_000);
+    assert!(backend.state().scan_floors.iter().all(Option::is_none));
+    backend.state().scan_floors.clear();
+
+    // Second scan resumes from slot 10 and still reports the finalized balance.
+    backend.state().slot = 30;
+    backend.state().finalized_slot = Some(25);
+    let second = wallet.scan().unwrap();
+    assert_eq!(second.balance(SOL_MINT), 1_000);
+    assert!(!backend.state().scan_floors.is_empty());
+    assert!(backend
+        .state()
+        .scan_floors
+        .iter()
+        .all(|floor| *floor == Some(10)));
+    backend.state().scan_floors.clear();
+
+    // A new deposit above slot 25 is picked up incrementally and advances the checkpoint.
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 500, 2, 28);
+    backend.state().slot = 40;
+    backend.state().finalized_slot = Some(35);
+    let third = wallet.scan().unwrap();
+    assert_eq!(third.balance(SOL_MINT), 1_500);
+    assert!(backend
+        .state()
+        .scan_floors
+        .iter()
+        .all(|floor| *floor == Some(25)));
 }

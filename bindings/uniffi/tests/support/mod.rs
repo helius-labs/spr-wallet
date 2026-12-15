@@ -176,9 +176,17 @@ impl SprTransport for Transport {
                 .push(call["params"]["minContextSlot"].as_u64());
         }
         let result = if indexer {
+            let slot_gt = call["params"]["filters"]["slot"]["gt"].as_u64();
             let deposits = self.deposits.lock().unwrap().clone();
             deposits
-                .filter(|_| method == "getEncryptedUtxosByTags")
+                .filter(|page| {
+                    method == "getEncryptedUtxosByTags"
+                        && slot_gt.is_none_or(|gt| {
+                            page["data"].as_array().is_some_and(|rows| {
+                                rows.iter().any(|r| r["slot"].as_u64() > Some(gt))
+                            })
+                        })
+                })
                 .unwrap_or_else(|| {
                     serde_json::json!({
                         "context": { "blockTime": 0, "slot": RPC_SLOT },

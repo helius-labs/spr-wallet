@@ -4,7 +4,7 @@ use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
-use spr_client::{BlockingIndexer, BlockingRpc, UnsignedMessage};
+use spr_client::{BlockingIndexer, BlockingRpc, ScanCheckpoint, UnsignedMessage};
 use spr_keypair::PublicKey;
 
 use crate::{asset::AssetCache, error::WalletError, wallet::Wallet};
@@ -181,6 +181,7 @@ impl TransactionOutcome {
 #[derive(Default)]
 pub(crate) struct WalletState {
     pub assets: AssetCache,
+    pub scan_checkpoint: Option<ScanCheckpoint>,
     next_seq: u64,
     pub settled_epoch: u64,
     pub pending: HashMap<PendingId, PendingEntry>,

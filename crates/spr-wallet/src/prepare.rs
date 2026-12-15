@@ -3,11 +3,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use solana_hash::Hash;
 use solana_instruction::Instruction;
 use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
 use spr_client::{
-    assemble, compile_message, transaction_size,
+    assemble, transaction_size,
     user_registry::{
         fetch_user_record_optional_checked, resolved_address_from_record,
         set_merge_encryption_instruction,
@@ -101,19 +102,16 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 MergeEncryptionScheme::PoseidonCtrV1,
             ));
         }
-        let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+        let blockhash = self.client.get_latest_blockhash()?;
         let budget = with_priority_fee(
             ComputeBudgetConfig::for_instruction_count(instructions.len()),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let message = compile_message(&payer, &instructions, blockhash, budget)?;
+        let unsigned = UnsignedMessage::compile(&payer, instructions, blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Registration { enable_merging },
-            UnsignedMessage {
-                message,
-                last_valid_block_height,
-            },
+            unsigned,
         )))
     }
 
@@ -142,19 +140,16 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             MergeEncryptionScheme::Disabled
         };
         let instruction = set_merge_encryption_instruction(self.owner, scheme);
-        let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+        let blockhash = self.client.get_latest_blockhash()?;
         let budget = with_priority_fee(
             ComputeBudgetConfig::for_instruction_count(1),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let message = compile_message(&self.owner, &[instruction], blockhash, budget)?;
+        let unsigned = UnsignedMessage::compile(&self.owner, vec![instruction], blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Merging { enabled },
-            UnsignedMessage {
-                message,
-                last_valid_block_height,
-            },
+            unsigned,
         )))
     }
 
@@ -207,12 +202,12 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             }
             .instruction()?,
         );
-        let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+        let blockhash = self.client.get_latest_blockhash()?;
         let budget = with_priority_fee(
             ComputeBudgetConfig::for_instruction_count(instructions.len()),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let message = compile_message(&self.owner, &instructions, blockhash, budget)?;
+        let unsigned = UnsignedMessage::compile(&self.owner, instructions, blockhash, budget)?;
         Ok(self.state().insert_prepared(
             self.id,
             Operation::Deposit {
@@ -220,10 +215,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 amount,
                 creates_spl_interface: !registered,
             },
-            UnsignedMessage {
-                message,
-                last_valid_block_height,
-            },
+            unsigned,
         ))
     }
 
@@ -314,11 +306,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         {
             return Err(WalletError::TransactionTooLarge);
         }
-        let submission = Submission::new(&signed, payer, self.keys.nullifier_key())
-            .with_setup_instructions(setup)
-            .with_compute_budget(budget);
-
-        let unsigned = submission.finish_unsigned_sync(&self.client)?;
+        let submission = Submission::new(&signed, payer, self.keys.nullifier_key());
+        let unsigned = recompile_with_budget(
+            submission.finish_unsigned_sync(&self.client)?,
+            payer,
+            setup,
+            budget,
+        )?;
         check_v1_size(&unsigned.message)?;
 
         let id = guard.disarm();
@@ -366,7 +360,6 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             self.keys.shielded_address(),
             self.keys.nullifier_key(),
         )
-        .with_compute_budget(budget)
         .finish_unsigned_sync(&self.client, payer)
         .map_err(|err| match err {
             ClientError::UserRegistryRecordNotFound { .. } => WalletError::MergingDisabled,
@@ -375,6 +368,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             }
             other => other.into(),
         })?;
+        let unsigned = recompile_with_budget(unsigned, payer, Vec::new(), budget)?;
 
         let id = guard.disarm();
         Ok(self.state().finish_preparing(
@@ -843,4 +837,23 @@ fn add_compute_units(mut budget: ComputeBudgetConfig, extra: u32) -> ComputeBudg
         .saturating_add(extra)
         .min(MAX_COMPUTE_UNIT_LIMIT);
     budget
+}
+
+fn recompile_with_budget(
+    unsigned: UnsignedMessage,
+    payer: Pubkey,
+    mut setup: Vec<Instruction>,
+    budget: ComputeBudgetConfig,
+) -> Result<UnsignedMessage, WalletError> {
+    if setup.is_empty() && unsigned.compute_budget == budget {
+        return Ok(unsigned);
+    }
+    setup.extend(unsigned.instructions);
+    let blockhash = Hash::new_from_array(unsigned.message.recent_blockhash().to_bytes());
+    Ok(UnsignedMessage::compile(
+        &payer,
+        setup,
+        (blockhash, unsigned.last_valid_block_height),
+        budget,
+    )?)
 }

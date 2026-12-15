@@ -17,6 +17,7 @@ spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
 spr-user-registry-interface = { workspace = true }
 solana-commitment-config = { workspace = true }
+solana-hash = { workspace = true }
 solana-instruction = { workspace = true }
 solana-message = { workspace = true }
 solana-pubkey = { workspace = true }
@@ -30,8 +31,10 @@ zeroize = { workspace = true }
 [dev-dependencies]
 borsh = { workspace = true }
 hex = { workspace = true }
+http = { workspace = true }
+serde_json = { workspace = true }
 solana-account = { workspace = true }
-solana-hash = { workspace = true }
 solana-keypair = { workspace = true }
 solana-signer = { workspace = true }
+spr-api = { workspace = true }
 spr-client = { workspace = true, features = ["client", "reqwest"] }

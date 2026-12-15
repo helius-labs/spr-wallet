@@ -74,7 +74,7 @@ fn a_scan_reads_the_indexer_at_the_rpcs_slot() {
     assert!(result.spendable_utxos.is_empty());
     assert!(result.unresolved_asset_ids.is_empty());
     assert!(result.unresolved_mints.is_empty());
-    assert_eq!(transport.methods(false), ["getSlot"]);
+    assert_eq!(transport.methods(false), ["getSlot", "getSlot"]);
     let asked = transport.methods(true);
     assert!(
         asked.contains(&"getShieldedTransactionsByTags".to_string()),

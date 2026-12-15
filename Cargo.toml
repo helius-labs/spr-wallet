@@ -1,0 +1,83 @@
+[workspace]
+members = [
+    "crates/spr-wallet",
+    "bindings/uniffi",
+    "bindings/flutter/rust",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/helius-labs/spr-wallet"
+
+[workspace.dependencies]
+# Core Zolana SDK crates pinned to helius-labs/privacy-rings (PR #731).
+spr-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43", default-features = false }
+spr-client = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43", default-features = false }
+spr-indexer-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+spr-instruction = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+spr-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+spr-keypair = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+spr-transaction = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+spr-user-registry-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "85b1cb0210451f663c256e80c654f19490924d43" }
+
+# Local workspace crate.
+spr-wallet = { path = "crates/spr-wallet", version = "0.10.0" }
+
+# Solana primitives.
+borsh = { version = "1.5", default-features = false, features = ["derive"] }
+solana-account = "4.3"
+solana-address = { version = "2.7", features = ["atomic", "borsh", "bytemuck", "copy", "decode", "wincode"] }
+solana-commitment-config = "3.1"
+solana-hash = "4.6"
+solana-instruction = "3.4"
+solana-keypair = "3.1.2"
+solana-message = "4.2"
+solana-pubkey = { version = "4.2", features = ["curve25519"] }
+# 4.4+ pulls solana-transaction 5.x; stay on the 4.2/4.3 line matching spr-client.
+solana-rpc-client = ">=4.2, <4.4"
+solana-signature = "3.4"
+solana-signer = "3.0"
+solana-transaction = "4.1"
+solana-transaction-error = "3.0"
+solana-transaction-status-client-types = ">=4.1, <4.4"
+wincode = { version = "0.6", default-features = false, features = ["derive", "alloc"] }
+
+# Async, HTTP, bindings, and utilities.
+async-trait = "0.1.82"
+base64 = "0.22.1"
+flutter_rust_bridge = "=2.11.1"
+futures = "0.3.31"
+hex = "0.4"
+http = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest-middleware = "0.4"
+serde_json = "1.0"
+thiserror = { version = "2.0", default-features = false }
+tokio = { version = "1.48.0", features = ["rt", "macros", "rt-multi-thread"] }
+uniffi = { version = "=0.32.2", default-features = false }
+zeroize = "1"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+strip = "none"
+
+[profile.dev.package.ark-bn254]
+opt-level = 3
+
+[profile.dev.package.ark-ec]
+opt-level = 3
+
+[profile.dev.package.ark-ff]
+opt-level = 3
+
+[profile.dev.package.ark-poly]
+opt-level = 3
+
+[profile.dev.package.light-poseidon]
+opt-level = 3
+
+[profile.release]
+overflow-checks = true

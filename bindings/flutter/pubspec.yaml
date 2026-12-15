@@ -1,0 +1,33 @@
+name: spr_mobile
+description: "Flutter SDK for private payments on Solana: a minimal stateful wallet over spr-wallet."
+version: 0.1.0
+homepage: https://github.com/helius-labs/spr-wallet
+
+environment:
+  sdk: ^3.13.0
+  flutter: '>=3.3.0'
+
+dependencies:
+  code_assets: ^2.2.0
+  flutter:
+    sdk: flutter
+  flutter_rust_bridge: 2.11.1
+  freezed_annotation: ^3.1.0
+  hooks: ^2.2.0
+  http: ^1.5.0
+  plugin_platform_interface: ^2.0.2
+
+dev_dependencies:
+  ffi: ^2.1.3
+  ffigen: ^20.1.1
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  freezed: ^4.0.2
+  build_runner: ^2.16.1
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        ffiPlugin: true

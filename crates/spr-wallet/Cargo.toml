@@ -1,0 +1,36 @@
+[package]
+name = "spr-wallet"
+version = "0.10.0"
+description = "Minimal stateful private wallet over spr-client and spr-transaction."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+thiserror = { workspace = true }
+spr-client = { workspace = true }
+spr-instruction = { workspace = true }
+spr-interface = { workspace = true }
+spr-keypair = { workspace = true }
+spr-transaction = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-instruction = { workspace = true }
+solana-message = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-signature = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
+solana-transaction-error = { workspace = true }
+solana-transaction-status-client-types = { workspace = true }
+wincode = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+borsh = { workspace = true }
+hex = { workspace = true }
+solana-account = { workspace = true }
+solana-hash = { workspace = true }
+solana-keypair = { workspace = true }
+solana-signer = { workspace = true }
+spr-client = { workspace = true, features = ["client", "reqwest"] }
+spr-user-registry-interface = { workspace = true }

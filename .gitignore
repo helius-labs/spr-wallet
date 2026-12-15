@@ -1,0 +1,7 @@
+/target
+.DS_Store
+*.swp
+bindings/flutter/.dart_tool
+bindings/flutter/build
+bindings/flutter/pubspec.lock
+bindings/flutter/cargokit/build_tool/.dart_tool

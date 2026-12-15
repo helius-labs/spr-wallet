@@ -1,0 +1,57 @@
+[package]
+name = "spr-uniffi"
+version = "0.10.0"
+description = "Swift and Kotlin bindings for a Zolana private wallet, generated with UniFFI."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "spr_uniffi"
+# `staticlib` for an iOS XCFramework, `cdylib` for Android and for the
+# binding generator, `lib` for the tests.
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# The binding generator (`src/bin/uniffi-bindgen.rs`), which reads the
+# workspace's metadata to find this crate's `uniffi.toml`. Neither is
+# compiled into the library a device loads.
+cli = ["uniffi/cli", "uniffi/cargo-metadata"]
+
+[dependencies]
+spr-wallet = { workspace = true }
+spr-client = { workspace = true, features = ["solana-rpc"] }
+spr-api = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-rpc-client = { workspace = true }
+solana-signature = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }
+reqwest-middleware = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+uniffi = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+serde_json = { workspace = true }
+spr-indexer-api = { workspace = true }
+spr-interface = { workspace = true }
+spr-keypair = { workspace = true }
+spr-transaction = { workspace = true }
+spr-user-registry-interface = { workspace = true }
+solana-address = { workspace = true }
+solana-keypair = { workspace = true }
+solana-message = { workspace = true, features = ["wincode"] }
+solana-signer = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
+wincode = { workspace = true }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]

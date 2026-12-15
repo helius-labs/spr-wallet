@@ -1,0 +1,33 @@
+[package]
+name = "spr_mobile"
+version = "0.10.0"
+description = "Flutter Rust Bridge bindings for spr-wallet."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "spr_mobile"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+spr-wallet = { workspace = true }
+spr-client = { workspace = true, features = ["solana-rpc"] }
+spr-api = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-rpc-client = { workspace = true }
+solana-signature = { workspace = true }
+async-trait = { workspace = true }
+flutter_rust_bridge = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }
+reqwest-middleware = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+
+[lints.rust.unexpected_cfgs]
+check-cfg = ["cfg(frb_expand)"]
+level = "warn"

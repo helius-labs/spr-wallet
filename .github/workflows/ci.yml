@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust fmt, clippy & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --lib --tests
+      - name: Check UniFFI release tag and upload script
+        run: |
+          bindings/uniffi/scripts/release-tag.sh --check
+          bindings/uniffi/scripts/test-upload-release.sh
+
+  swift:
+    name: Swift bindings
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: swift-tests
+      - name: Run Swift binding tests
+        run: bindings/uniffi/scripts/test-swift.sh
+
+  flutter:
+    name: Flutter analyze & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.7
+          cache: true
+      - name: Flutter analyze and test
+        working-directory: bindings/flutter
+        run: flutter pub get && flutter analyze && flutter test
+      - name: Cargokit build tool tests
+        working-directory: bindings/flutter/cargokit/build_tool
+        run: |
+          dart pub get
+          dart analyze --no-fatal-warnings
+          dart run test/crate_hash_test.dart
+          dart run test/download_test.dart

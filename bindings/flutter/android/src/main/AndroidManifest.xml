@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+        package="dev.helius.spr.mobile">
+    <!-- The wallet reaches the chain, the indexer and the prover over the
+         network. Flutter's template grants this only to debug and profile
+         builds, so without it a release app fails every request. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+</manifest>

@@ -1,0 +1,19 @@
+name: Setup Rust
+description: Install the workspace Rust toolchain and warm the Cargo cache. Run after actions/checkout.
+
+inputs:
+  shared-key:
+    description: Swatinem rust-cache shared-key for cross-workflow cache reuse.
+    required: false
+    default: rust-workspace
+
+runs:
+  using: composite
+  steps:
+    - name: Install workspace Rust toolchain
+      shell: bash
+      run: rustup show active-toolchain
+    - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      with:
+        shared-key: ${{ inputs.shared-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}

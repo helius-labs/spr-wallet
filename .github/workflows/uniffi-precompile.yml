@@ -1,0 +1,255 @@
+name: uniffi-precompile
+
+# Builds the Swift and Kotlin bindings library (bindings/uniffi) for iOS and
+# Android targets along with the generated sources:
+#
+#   spr-uniffi-ios.zip       SprSdkFFI.xcframework, SprSdk.swift
+#   spr-uniffi-android.zip   jniLibs/<abi>/libspr_uniffi.so, kotlin/
+#
+# each beside its `.sha256`.
+#
+# Pushes to `main` and pull requests build and verify without releasing.
+# A manual workflow_dispatch on `main` uploads missing archives to the GitHub
+# release `uniffi_<source hash>` (bindings/uniffi/scripts/release-tag.sh) and
+# attests build provenance.
+
+on:
+  push:
+    branches: [main]
+    # Kept in lockstep with bindings/uniffi/scripts/release-tag.sh (--check).
+    paths:
+      - bindings/uniffi/**
+      - crates/spr-wallet/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - .github/actions/setup-rust/**
+      - .github/workflows/uniffi-precompile.yml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - bindings/uniffi/**
+      - crates/spr-wallet/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - .github/actions/setup-rust/**
+      - .github/workflows/uniffi-precompile.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_REPO: ${{ github.repository }}
+  NDK_VERSION: 28.2.13676358
+  XCODE_VERSION: "26.6"
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    outputs:
+      tag: ${{ steps.look.outputs.tag }}
+      android: ${{ steps.look.outputs.android }}
+      ios: ${{ steps.look.outputs.ios }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Test the upload script
+        run: bindings/uniffi/scripts/test-upload-release.sh
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(bindings/uniffi/scripts/release-tag.sh)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          android=build
+          ios=build
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            if ! grep -qE '^(bindings/uniffi/|crates/spr-wallet/|\.github/actions/setup-rust/|\.github/workflows/uniffi-precompile\.yml$)' <<< "$changed"; then
+              ios=left-to-main
+              echo "no change to the bindings, wallet, toolchain setup or workflow: iOS is built on main"
+            fi
+          else
+            released="$(gh release view "$tag" --json assets \
+              --jq '.assets[] | select(.state == "uploaded") | .name' 2>/dev/null || true)"
+            for platform in android ios; do
+              if grep -qFx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
+                declare "$platform=released"
+                echo "$tag already has spr-uniffi-$platform.zip"
+              fi
+            done
+          fi
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: android
+    needs: plan
+    if: needs.plan.outputs.android == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ASSET: spr-uniffi-android.zip
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: uniffi-android
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Check the release's sources
+        run: bindings/uniffi/scripts/release-tag.sh --check
+      - name: Test the Kotlin bindings
+        run: bindings/uniffi/scripts/test-kotlin.sh
+      - name: Install the NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          for variable in ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK; do
+            echo "$variable=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          done
+      - name: Build
+        run: bindings/uniffi/scripts/build-android.sh "$RUNNER_TEMP/android"
+      - name: Check 16 KB page alignment
+        run: bindings/uniffi/scripts/check-android-page-size.sh "$RUNNER_TEMP"/android/jniLibs/*/libspr_uniffi.so
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/android"
+          zip -qr "$RUNNER_TEMP/$ASSET" jniLibs kotlin
+          cd "$RUNNER_TEMP"
+          sha256sum "$ASSET" | tee "$ASSET.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spr-uniffi-android
+          path: |
+            ${{ runner.temp }}/${{ env.ASSET }}
+            ${{ runner.temp }}/${{ env.ASSET }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: ios
+    needs: plan
+    if: needs.plan.outputs.ios == 'build'
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      ASSET: spr-uniffi-ios.zip
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: uniffi-ios
+      - name: Select Xcode
+        run: |
+          sudo xcode-select --switch "/Applications/Xcode_$XCODE_VERSION.app"
+          xcodebuild -version
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - name: Check the release's sources
+        run: bindings/uniffi/scripts/release-tag.sh --check
+      - name: Test the Swift bindings
+        run: bindings/uniffi/scripts/test-swift.sh
+      - name: Build
+        run: bindings/uniffi/scripts/build-ios.sh "$RUNNER_TEMP/ios"
+      - name: Check the iOS minimum
+        run: |
+          for library in "$RUNNER_TEMP"/ios/SprSdkFFI.xcframework/*/libspr_uniffi.a; do
+            bindings/uniffi/scripts/check-ios-minimum.sh "$library" 15.0
+          done
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/ios"
+          zip -qry "$RUNNER_TEMP/$ASSET" SprSdkFFI.xcframework SprSdk.swift
+          cd "$RUNNER_TEMP"
+          shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spr-uniffi-ios
+          path: |
+            ${{ runner.temp }}/${{ env.ASSET }}
+            ${{ runner.temp }}/${{ env.ASSET }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: [plan, android, ios]
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/main'
+      && (needs.android.result == 'success' || needs.ios.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: uniffi-publish-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: spr-uniffi-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+      - name: Upload to the release
+        id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          failed=0
+          found=0
+          mkdir -p "$RUNNER_TEMP/released"
+          for platform in android ios; do
+            archive="$RUNNER_TEMP/archives/spr-uniffi-$platform.zip"
+            [[ -f "$archive" ]] || continue
+            found=$((found + 1))
+            status=0
+            bindings/uniffi/scripts/upload-release.sh "$TAG" "$archive" || status=$?
+            case "$status" in
+              0)
+                cp "$archive" "$RUNNER_TEMP/released/"
+                echo "attest=true" >> "$GITHUB_OUTPUT"
+                ;;
+              3) ;;
+              *)
+                failed=1
+                echo "::error::spr-uniffi-$platform.zip was not uploaded"
+                ;;
+            esac
+          done
+          [[ "$found" -gt 0 ]] || { echo "no archive to upload" >&2; exit 1; }
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+      - name: Attest the uploaded archives
+        if: steps.upload.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/released/*.zip
+      - name: Fail when an upload failed
+        if: steps.upload.outputs.failed == '1'
+        run: exit 1

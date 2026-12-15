@@ -10,8 +10,8 @@ use solana_pubkey::Pubkey;
 use spr_client::{
     assemble, transaction_size,
     user_registry::{
-        fetch_user_record_optional_checked, resolved_address_from_record,
-        set_merge_encryption_instruction,
+        build_registration_transaction_sync, fetch_user_record_optional_checked,
+        resolved_address_from_record, set_merge_encryption_instruction,
     },
     BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, InstructionProof,
     MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc, SignedPrivateTransaction,
@@ -36,10 +36,7 @@ use spr_transaction::{
     utxo::SppProofInputUtxo,
     TransactionError, WalletUtxo,
 };
-use spr_user_registry_interface::{
-    instruction::{register, RegisterData},
-    user_record_pda, MergeEncryptionScheme, UserRecord,
-};
+use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme, UserRecord};
 
 use crate::{
     error::WalletError,
@@ -80,34 +77,37 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        let payer = fee_payer.unwrap_or(self.owner);
-        let address = self.keys.shielded_address();
-        let data = RegisterData {
-            nullifier_pubkey: address.nullifier_pubkey,
-            viewing_pubkey: *address.viewing_pubkey.as_bytes(),
-        };
-        if let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? {
-            if record.nullifier_pubkey == data.nullifier_pubkey
-                && record.viewing_pubkey == data.viewing_pubkey
-            {
-                return Ok(None);
+        let Some(unsigned) = build_registration_transaction_sync(
+            &self.client,
+            self.owner,
+            self.keys.shielded_address(),
+            fee_payer,
+        )
+        .map_err(|err| match err {
+            ClientError::UserRegistryKeysMismatch { owner } => {
+                WalletError::RegistrationConflict { owner }
             }
-            return Err(WalletError::RegistrationConflict { owner: self.owner });
-        }
-        let (user_record, _) = user_record_pda(&self.owner);
-        let mut instructions = vec![register(user_record, self.owner, payer, data)];
-        if enable_merging {
-            instructions.push(set_merge_encryption_instruction(
-                self.owner,
-                MergeEncryptionScheme::PoseidonCtrV1,
-            ));
-        }
-        let blockhash = self.client.get_latest_blockhash()?;
+            other => other.into(),
+        })?
+        else {
+            return Ok(None);
+        };
+        let extra = enable_merging.then(|| {
+            set_merge_encryption_instruction(self.owner, MergeEncryptionScheme::PoseidonCtrV1)
+        });
         let budget = with_priority_fee(
-            ComputeBudgetConfig::for_instruction_count(instructions.len()),
+            ComputeBudgetConfig::for_instruction_count(
+                unsigned.instructions.len() + usize::from(extra.is_some()),
+            ),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let unsigned = UnsignedMessage::compile(&payer, instructions, blockhash, budget)?;
+        let unsigned = recompile_message(
+            unsigned,
+            fee_payer.unwrap_or(self.owner),
+            Vec::new(),
+            extra.into_iter().collect(),
+            budget,
+        )?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Registration { enable_merging },
@@ -307,10 +307,11 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             return Err(WalletError::TransactionTooLarge);
         }
         let submission = Submission::new(&signed, payer, self.keys.nullifier_key());
-        let unsigned = recompile_with_budget(
+        let unsigned = recompile_message(
             submission.finish_unsigned_sync(&self.client)?,
             payer,
             setup,
+            Vec::new(),
             budget,
         )?;
         check_v1_size(&unsigned.message)?;
@@ -368,7 +369,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             }
             other => other.into(),
         })?;
-        let unsigned = recompile_with_budget(unsigned, payer, Vec::new(), budget)?;
+        let unsigned = recompile_message(unsigned, payer, Vec::new(), Vec::new(), budget)?;
 
         let id = guard.disarm();
         Ok(self.state().finish_preparing(
@@ -839,20 +840,26 @@ fn add_compute_units(mut budget: ComputeBudgetConfig, extra: u32) -> ComputeBudg
     budget
 }
 
-fn recompile_with_budget(
+fn recompile_message(
     unsigned: UnsignedMessage,
     payer: Pubkey,
-    mut setup: Vec<Instruction>,
+    leading: Vec<Instruction>,
+    trailing: Vec<Instruction>,
     budget: ComputeBudgetConfig,
 ) -> Result<UnsignedMessage, WalletError> {
-    if setup.is_empty() && unsigned.compute_budget == budget {
+    if leading.is_empty() && trailing.is_empty() && unsigned.compute_budget == budget {
         return Ok(unsigned);
     }
-    setup.extend(unsigned.instructions);
+    let mut instructions = leading;
+    instructions.extend(unsigned.instructions.iter().cloned());
+    instructions.extend(trailing);
+    if unsigned.compute_budget == budget {
+        return Ok(unsigned.with_instructions(instructions)?);
+    }
     let blockhash = Hash::new_from_array(unsigned.message.recent_blockhash().to_bytes());
     Ok(UnsignedMessage::compile(
         &payer,
-        setup,
+        instructions,
         (blockhash, unsigned.last_valid_block_height),
         budget,
     )?)

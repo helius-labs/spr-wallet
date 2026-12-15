@@ -3,8 +3,10 @@ use std::collections::{BTreeSet, HashSet};
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::{BlockingIndexer, BlockingRpc, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
+use spr_event::OutputDataEncoding;
 use spr_transaction::{
-    is_spend_eligible, max_spendable_amount, AssetRegistry, HistoryEntry, WalletUtxo,
+    is_spend_eligible, max_spendable_amount, serialization::scheme::EncryptedScheme, AssetRegistry,
+    HistoryEntry, WalletUtxo,
 };
 
 use crate::{error::WalletError, prepare::spend_input_caps, wallet::Wallet};
@@ -69,7 +71,33 @@ impl ScanResult {
     }
 
     pub fn outgoing_recipients(&self, signature: Signature) -> Vec<Pubkey> {
-        self.raw.history.outgoing_recipients(signature)
+        let history = &self.raw.history;
+        let owned: HashSet<_> = history.utxos.iter().map(|utxo| utxo.utxo_hash).collect();
+        let mut recipients = BTreeSet::new();
+        for tx in history
+            .transactions
+            .iter()
+            .filter(|tx| tx.tx_signature == signature)
+        {
+            if tx.ring_config.is_some() || tx.ring_program_id.is_some() {
+                continue;
+            }
+            for slot in &tx.output_slots {
+                if history.view_tags.contains(&slot.view_tag)
+                    || owned.contains(&slot.output_context.hash)
+                {
+                    continue;
+                }
+                if matches!(
+                    slot.output_data(),
+                    Some(OutputDataEncoding::Encrypted(blob))
+                        if blob.first() == Some(&EncryptedScheme::Confidential.as_byte())
+                ) {
+                    recipients.insert(Pubkey::new_from_array(slot.view_tag));
+                }
+            }
+        }
+        recipients.into_iter().collect()
     }
 
     pub fn spendable_utxos(&self) -> Vec<&WalletUtxo> {

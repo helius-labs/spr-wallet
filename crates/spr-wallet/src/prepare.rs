@@ -8,8 +8,8 @@ use solana_pubkey::Pubkey;
 use spr_client::{
     compile_message,
     user_registry::{
-        build_registration_unsigned_sync, build_set_merging_unsigned_sync,
-        fetch_user_record_optional_checked, is_merging_enabled, resolved_address_from_record,
+        fetch_user_record_optional_checked, resolved_address_from_record,
+        set_merge_encryption_instruction,
     },
     BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, InstructionProof,
     MergeSubmission, Rpc, SignedPrivateTransaction, Submission, TransactionSize, UnsignedMessage,
@@ -32,6 +32,10 @@ use spr_transaction::{
     is_spend_eligible, max_spend_inputs_for_outputs, select_merge, select_spend_with_limit,
     TransactionError, WalletUtxo,
 };
+use spr_user_registry_interface::{
+    instruction::{register, RegisterData},
+    user_record_pda, MergeEncryptionScheme, UserRecord,
+};
 
 use crate::{
     error::WalletError,
@@ -40,6 +44,7 @@ use crate::{
 };
 
 const CREATE_TOKEN_ACCOUNT_UNITS: u32 = 40_000;
+const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
 const MERGE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,21 +76,41 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        let Some(unsigned) = build_registration_unsigned_sync(
-            &self.client,
-            self.owner,
-            self.keys.shielded_address(),
-            fee_payer,
-            enable_merging,
-            self.effective_priority_fee(priority_fee_lamports),
-        )?
-        else {
-            return Ok(None);
+        let payer = fee_payer.unwrap_or(self.owner);
+        let address = self.keys.shielded_address();
+        let data = RegisterData {
+            nullifier_pubkey: address.nullifier_pubkey,
+            viewing_pubkey: *address.viewing_pubkey.as_bytes(),
         };
+        if let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? {
+            if record.nullifier_pubkey == data.nullifier_pubkey
+                && record.viewing_pubkey == data.viewing_pubkey
+            {
+                return Ok(None);
+            }
+            return Err(WalletError::RegistrationConflict { owner: self.owner });
+        }
+        let (user_record, _) = user_record_pda(&self.owner);
+        let mut instructions = vec![register(user_record, self.owner, payer, data)];
+        if enable_merging {
+            instructions.push(set_merge_encryption_instruction(
+                self.owner,
+                MergeEncryptionScheme::PoseidonCtrV1,
+            ));
+        }
+        let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+        let budget = with_priority_fee(
+            ComputeBudgetConfig::for_instruction_count(instructions.len()),
+            self.effective_priority_fee(priority_fee_lamports),
+        );
+        let message = compile_message(&payer, &instructions, blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Registration { enable_merging },
-            unsigned,
+            UnsignedMessage {
+                message,
+                last_valid_block_height,
+            },
         )))
     }
 
@@ -94,19 +119,39 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         enabled: bool,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        let Some(unsigned) = build_set_merging_unsigned_sync(
-            &self.client,
-            self.owner,
-            enabled,
-            self.effective_priority_fee(priority_fee_lamports),
-        )?
-        else {
-            return Ok(None);
+        let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? else {
+            return if enabled {
+                Err(ClientError::UserRegistryRecordNotFound {
+                    owner: self.owner,
+                    record: user_record_pda(&self.owner).0,
+                }
+                .into())
+            } else {
+                Ok(None)
+            };
         };
+        if is_merging_enabled(&record) == enabled {
+            return Ok(None);
+        }
+        let scheme = if enabled {
+            MergeEncryptionScheme::PoseidonCtrV1
+        } else {
+            MergeEncryptionScheme::Disabled
+        };
+        let instruction = set_merge_encryption_instruction(self.owner, scheme);
+        let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+        let budget = with_priority_fee(
+            ComputeBudgetConfig::for_instruction_count(1),
+            self.effective_priority_fee(priority_fee_lamports),
+        );
+        let message = compile_message(&self.owner, &[instruction], blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Merging { enabled },
-            unsigned,
+            UnsignedMessage {
+                message,
+                last_valid_block_height,
+            },
         )))
     }
 
@@ -160,8 +205,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .instruction()?,
         );
         let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
-        let budget = ComputeBudgetConfig::for_instruction_count(instructions.len())
-            .with_priority_fee_override(self.effective_priority_fee(priority_fee_lamports));
+        let budget = with_priority_fee(
+            ComputeBudgetConfig::for_instruction_count(instructions.len()),
+            self.effective_priority_fee(priority_fee_lamports),
+        );
         let message = compile_message(&self.owner, &instructions, blockhash, budget)?;
         Ok(self.state().insert_prepared(
             self.id,
@@ -244,11 +291,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         };
         let added_cu = CREATE_TOKEN_ACCOUNT_UNITS
             .saturating_mul(u32::try_from(setup.len()).unwrap_or(u32::MAX));
-        let budget = self
-            .client
-            .compute_budget()
-            .add_compute_units(added_cu)
-            .with_priority_fee_override(priority_fee_lamports);
+        let budget = with_priority_fee(
+            add_compute_units(self.client.compute_budget(), added_cu),
+            priority_fee_lamports,
+        );
 
         let signed = SignedPrivateTransaction {
             transaction: tx.encrypt(&self.keys)?,
@@ -302,8 +348,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .with_expiry(merge_expiry())
             .encrypt(&self.keys)?;
         let amount = merge.output_utxo.amount;
-        let budget = ComputeBudgetConfig::new(MERGE_CU_LIMIT)
-            .with_priority_fee_override(self.effective_priority_fee(priority_fee_lamports));
+        let budget = with_priority_fee(
+            ComputeBudgetConfig::new(MERGE_CU_LIMIT),
+            self.effective_priority_fee(priority_fee_lamports),
+        );
         let unsigned = MergeSubmission::new(
             &merge,
             self.owner,
@@ -687,4 +735,26 @@ pub(crate) fn merge_expiry() -> u64 {
         .unwrap_or_default()
         .as_secs()
         .saturating_add(MERGE_LIFETIME.as_secs())
+}
+
+fn is_merging_enabled(record: &UserRecord) -> bool {
+    record.merge_encryption != MergeEncryptionScheme::Disabled
+}
+
+fn with_priority_fee(
+    budget: ComputeBudgetConfig,
+    priority_fee_lamports: Option<u64>,
+) -> ComputeBudgetConfig {
+    match priority_fee_lamports {
+        Some(fee) => budget.with_priority_fee(fee),
+        None => budget,
+    }
+}
+
+fn add_compute_units(mut budget: ComputeBudgetConfig, extra: u32) -> ComputeBudgetConfig {
+    budget.cu_limit = budget
+        .cu_limit
+        .saturating_add(extra)
+        .min(MAX_COMPUTE_UNIT_LIMIT);
+    budget
 }

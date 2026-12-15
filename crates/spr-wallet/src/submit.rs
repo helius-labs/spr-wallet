@@ -67,17 +67,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         };
         let guard = SubmittingGuard::new(self, id, signature, last_valid_block_height);
 
-        match self.client.send_and_confirm(transaction) {
-            Ok((_, status)) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
-                guard.disarm();
-                match confirmed_slot(status) {
-                    Ok(slot) => self.finish_confirmed(Some(id), signature, slot, needs_indexing),
-                    Err(chain_err) => {
-                        self.state().settle(id);
-                        Err(chain_err)
-                    }
-                }
-            }
+        match self.client.process_transaction(transaction) {
             Err(failure) if settles_the_send(&failure) => {
                 guard.disarm();
                 let err: WalletError = failure.into();

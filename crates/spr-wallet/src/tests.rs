@@ -163,21 +163,29 @@ impl Rpc for MockBackend {
         Ok(self.state().slot)
     }
 
-    fn send_and_confirm(
+    fn process_transaction(
         &self,
         transaction: VersionedTransaction,
-    ) -> Result<(Signature, TransactionStatus), ClientError> {
+    ) -> Result<Signature, ClientError> {
         let sig = transaction.signatures[0];
         let behavior = {
             let mut state = self.state();
             state.sent_transactions.push(transaction);
-            state
+            let behavior = state
                 .send_results
                 .pop_front()
-                .unwrap_or_else(|| SendBehavior::Ok(confirmed_status(state.slot, None)))
+                .unwrap_or_else(|| SendBehavior::Ok(confirmed_status(state.slot, None)));
+            if let SendBehavior::Ok(ref status) = behavior {
+                state
+                    .history_statuses
+                    .entry(sig)
+                    .or_default()
+                    .push_back(Ok(Some(status.clone())));
+            }
+            behavior
         };
         match behavior {
-            SendBehavior::Ok(status) => Ok((sig, status)),
+            SendBehavior::Ok(_) => Ok(sig),
             SendBehavior::Err(err) => Err(err),
             SendBehavior::Panic => panic!("simulated panic during RPC broadcast"),
         }

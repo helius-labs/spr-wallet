@@ -221,6 +221,23 @@ let reopened = try await SprWallet.openWithKeys(
 )
 check(wallet.shieldedAddress() == reopened.shieldedAddress(), "the exported keys open the same wallet")
 
+// A scan leaves a checkpoint the application keeps: handed to the same
+// account opened again, its next scan starts from there.
+_ = try await wallet.scan()
+guard let kept = try await wallet.exportCheckpoint() else {
+    check(false, "a scan leaves a checkpoint to keep")
+    exit(1)
+}
+check(kept.through == 5 && kept.transactions == 0, "a checkpoint says how far it reads and how much it holds")
+let taken = try await reopened.restoreCheckpoint(checkpoint: kept.bytes)
+check(taken, "the same account opened again takes the checkpoint")
+do {
+    _ = try await reopened.restoreCheckpoint(checkpoint: Data([1, 2, 3]))
+    check(false, "bytes that are no checkpoint are refused")
+} catch WalletError.InvalidScanCheckpoint {
+    check(true, "bytes that are no checkpoint are refused, as WalletError")
+}
+
 do {
     _ = try await SprWallet.openWithKeys(
         config: config,

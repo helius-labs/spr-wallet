@@ -98,6 +98,32 @@ pub struct ScanResult {
     pub unresolved_mints: Vec<String>,
 }
 
+/// The wallet's scan checkpoint, for the application to keep between
+/// launches: a wallet opened later with the same keys and given `bytes` back
+/// scans from `through` on, in place of the account's whole history.
+///
+/// `bytes` name the account's transactions, which is what its viewing key
+/// reveals: store them as a secret. They hold no key.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ScanCheckpoint {
+    /// The slot the kept history is complete and final through.
+    pub through: u64,
+    /// How many transactions are kept. `through` moves with every scan; a
+    /// copy is worth writing again when this does.
+    pub transactions: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl From<spr_wallet::ExportedCheckpoint> for ScanCheckpoint {
+    fn from(exported: spr_wallet::ExportedCheckpoint) -> Self {
+        Self {
+            through: exported.through,
+            transactions: exported.transactions as u64,
+            bytes: exported.bytes,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TokenBalance {
     pub mint: Option<String>,

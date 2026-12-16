@@ -105,6 +105,10 @@ impl From<spr_wallet::WalletError> for WalletError {
             Core::InvalidPendingState(reason) => Self::InvalidPendingState {
                 reason: reason.to_string(),
             },
+            // Not reachable through this binding, which exports no checkpoint.
+            failure @ Core::InvalidScanCheckpoint => Self::Client {
+                reason: failure.to_string(),
+            },
             Core::ProofMalformed => Self::ProofMalformed,
             Core::ProofInvalid => Self::ProofInvalid,
             Core::TransactionTooLarge => Self::TransactionTooLarge,

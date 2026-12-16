@@ -20,6 +20,7 @@ It holds no Solana signing key, signs nothing, and proves nothing locally.
 | Scan | `scan` -> `ScanResult` (`balances`, `balance`, `activity`, `outgoing_recipients`, `spendable_utxos`, `max_spendable`, `unresolved_asset_ids`, `unresolved_mints`) |
 | Prepare | `prepare_deposit`, `prepare_spend`, `prepare_merge` -> `PreparedTransaction` |
 | Lifecycle | `submit`, `signed_transaction`, `reconcile` (`Pending` / `External` / `Signature`), `cancel` |
+| Checkpoint | `export_checkpoint` -> `ExportedCheckpoint`, `restore_checkpoint`: the scan's finalized history as bytes to keep between runs |
 
 Every `prepare_*` call returns an immutable `PreparedTransaction` (an unsigned v1 Solana message, its required signers, operation summary, and `last_valid_block_height`) and reserves any spent UTXOs locally under a wallet-scoped `PendingId`.
 

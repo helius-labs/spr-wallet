@@ -2560,6 +2560,89 @@ fn wallet_scan_resumes_from_finalized_checkpoint() {
 }
 
 #[test]
+fn an_exported_checkpoint_resumes_a_wallet_opened_later() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    backend.state().slot = 20;
+    backend.state().finalized_slot = Some(10);
+    let wallet = open_wallet(&signer, &backend);
+    let token = Mint::new(Pubkey::new_unique(), 2);
+    register_spl_mint(&backend, token.asset, token.asset_id, true);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    add_deposit_utxo(&backend, &wallet, token, 700, 2, 3);
+
+    // A wallet that has not scanned has nothing to export.
+    assert_eq!(wallet.export_checkpoint(), None);
+    wallet.scan().unwrap();
+    let exported = wallet.export_checkpoint().unwrap();
+    assert_eq!(exported.through, 10);
+    assert_eq!(exported.transactions, 2);
+    assert!(exported.bytes.starts_with(b"SPRC\x01"));
+    assert_eq!(wallet.export_checkpoint().unwrap(), exported);
+
+    // Opened later without it, a wallet reads the whole history.
+    backend.state().slot = 30;
+    backend.state().finalized_slot = Some(25);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 500, 3, 22);
+    let cold = open_wallet(&signer, &backend);
+    backend.state().scan_floors.clear();
+    assert_eq!(cold.scan().unwrap().balance(SOL_MINT), 1_500);
+    assert!(backend.state().scan_floors.iter().all(Option::is_none));
+
+    // Given the checkpoint, it reads only what came after it, and ends with
+    // the same account: the earlier notes come from the checkpoint, the
+    // token's name from the pool's listing, read again.
+    let resumed = open_wallet(&signer, &backend);
+    assert_eq!(resumed.restore_checkpoint(&exported.bytes), Ok(true));
+    backend.state().scan_floors.clear();
+    let scan = resumed.scan().unwrap();
+    assert_eq!(scan.balance(SOL_MINT), 1_500);
+    assert_eq!(scan.balance(token.asset), 700);
+    assert_eq!(scan.activity().len(), 3);
+    assert!(scan.unresolved_asset_ids().is_empty());
+    let floors = backend.state().scan_floors.clone();
+    assert!(!floors.is_empty());
+    assert!(floors.iter().all(|floor| *floor == Some(10)), "{floors:?}");
+    let moved_on = resumed.export_checkpoint().unwrap();
+    assert_eq!((moved_on.through, moved_on.transactions), (25, 3));
+
+    // A wallet keeps its own checkpoint over an older one it is handed.
+    assert_eq!(resumed.restore_checkpoint(&exported.bytes), Ok(false));
+    assert_eq!(resumed.export_checkpoint().unwrap(), moved_on);
+
+    // Another wallet's checkpoint, another version's and damaged bytes are
+    // refused, and leave the wallet to read the whole history.
+    let other = open_wallet(&Keypair::new(), &backend);
+    assert_eq!(
+        other.restore_checkpoint(&exported.bytes),
+        Err(WalletError::InvalidScanCheckpoint)
+    );
+    assert_eq!(other.export_checkpoint(), None);
+    let fresh = open_wallet(&signer, &backend);
+    let bytes = &exported.bytes;
+    let mut another_version = bytes.clone();
+    another_version[4] = 2;
+    let mut not_a_checkpoint = bytes.clone();
+    not_a_checkpoint[0] = b'X';
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    for refused in [
+        &bytes[..bytes.len() - 1],
+        &another_version,
+        &not_a_checkpoint,
+        &trailing,
+        &bytes[..4],
+        &[],
+    ] {
+        assert_eq!(
+            fresh.restore_checkpoint(refused),
+            Err(WalletError::InvalidScanCheckpoint)
+        );
+    }
+    assert_eq!(fresh.export_checkpoint(), None);
+}
+
+#[test]
 fn exported_keys_reject_restoration_under_another_owner() {
     let signer = Keypair::new();
     let other = Keypair::new();

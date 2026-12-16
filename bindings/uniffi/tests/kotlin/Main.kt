@@ -224,6 +224,29 @@ fun main() = runBlocking {
         "the exported keys open the same wallet",
     )
 
+    // A scan leaves a checkpoint the application keeps: handed to the same
+    // account opened again, its next scan starts from there.
+    wallet.scan()
+    val kept = wallet.exportCheckpoint()
+    if (kept == null) {
+        check(false, "a scan leaves a checkpoint to keep")
+        return@runBlocking
+    }
+    check(
+        kept.through == 5uL && kept.transactions == 0uL,
+        "a checkpoint says how far it reads and how much it holds",
+    )
+    check(
+        reopened.restoreCheckpoint(kept.bytes),
+        "the same account opened again takes the checkpoint",
+    )
+    try {
+        reopened.restoreCheckpoint(byteArrayOf(1, 2, 3))
+        check(false, "bytes that are no checkpoint are refused")
+    } catch (failure: WalletException.InvalidScanCheckpoint) {
+        check(true, "bytes that are no checkpoint are refused, as WalletException")
+    }
+
     try {
         SprWallet.openWithKeys(config, stranger, saved, transport)
         check(false, "exported keys cannot open another owner's wallet")

@@ -246,7 +246,7 @@ impl Rpc for MockBackend {
                 let outputs: Vec<_> = item
                     .outputs
                     .iter()
-                    .filter(|out| filters.slot.gt.is_none_or(|gt| out.slot > gt))
+                    .filter(|out| filters.slot.contains(out.slot))
                     .cloned()
                     .collect();
                 (!outputs.is_empty()).then_some(TransactionOutputs {
@@ -305,7 +305,7 @@ impl Rpc for MockBackend {
                 let events: Vec<_> = item
                     .events
                     .iter()
-                    .filter(|ev| filters.slot.gt.is_none_or(|gt| ev.slot > gt))
+                    .filter(|ev| filters.slot.contains(ev.slot))
                     .cloned()
                     .collect();
                 (!events.is_empty()).then_some(TransactionEvents {
@@ -2455,10 +2455,10 @@ fn reported_maximum_can_be_selected_by_the_transaction_crate() {
     let scan = wallet.scan().unwrap();
     let empty = std::collections::HashSet::new();
     let maximum =
-        spr_transaction::max_spendable_amount(scan.raw.spendable.utxos(), SOL_MINT, &empty, 3);
+        spr_transaction::max_spendable_amount(scan.spendable.utxos(), SOL_MINT, &empty, 3);
     assert_eq!(maximum, 2_000);
     let inputs = spr_transaction::select_spend_with_limit(
-        scan.raw.spendable.utxos(),
+        scan.spendable.utxos(),
         SOL_MINT,
         maximum,
         &empty,

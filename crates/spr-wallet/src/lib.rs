@@ -5,6 +5,7 @@
 //! asset registrations, and wallet-local pending transaction reservations.
 
 mod asset;
+mod checkpoint;
 mod error;
 mod keys;
 mod pending;

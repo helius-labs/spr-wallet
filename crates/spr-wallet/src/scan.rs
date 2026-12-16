@@ -2,16 +2,19 @@ use std::collections::{BTreeSet, HashSet};
 
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
-use spr_client::{
-    BlockingIndexer, BlockingRpc, ClientError, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult,
-};
+use spr_client::{BlockingIndexer, BlockingRpc, ClientError, IndexerRpcConfig, Rpc};
 use spr_event::OutputDataEncoding;
 use spr_transaction::{
     is_spend_eligible, max_spendable_amount, serialization::scheme::EncryptedScheme, AssetRegistry,
-    HistoryEntry, WalletUtxo,
+    History, HistoryEntry, SpendableDecryptionResult, WalletUtxo,
 };
 
-use crate::{error::WalletError, prepare::spend_input_caps, wallet::Wallet};
+use crate::{
+    checkpoint::{ResumableScan, ScanOutput},
+    error::WalletError,
+    prepare::spend_input_caps,
+    wallet::Wallet,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Balance {
@@ -26,15 +29,16 @@ pub struct Balance {
 /// balances, history, spendable UTXOs, and single-spend limits.
 #[derive(Clone, Debug)]
 pub struct ScanResult {
-    pub raw: UtxoScanResult,
+    pub spendable: SpendableDecryptionResult,
+    pub history: History,
+    asset_registry: AssetRegistry,
     reserved: HashSet<[u8; 32]>,
     max_spend_inputs: usize,
 }
 
 impl ScanResult {
     pub fn balances(&self) -> Vec<Balance> {
-        self.raw
-            .spendable
+        self.spendable
             .balances
             .assets
             .iter()
@@ -54,8 +58,7 @@ impl ScanResult {
     }
 
     pub fn balance(&self, mint: Pubkey) -> u64 {
-        self.raw
-            .spendable
+        self.spendable
             .balances
             .get_balance(mint)
             .map_or(0, |asset| asset.amount)
@@ -65,15 +68,15 @@ impl ScanResult {
     /// recipient outputs can cover from unreserved UTXOs without merging.
     pub fn max_spendable(&self, mint: Pubkey, private_outputs: usize) -> u64 {
         let (_, cap_exact) = spend_input_caps(self.max_spend_inputs, private_outputs);
-        max_spendable_amount(self.raw.spendable.utxos(), mint, &self.reserved, cap_exact)
+        max_spendable_amount(self.spendable.utxos(), mint, &self.reserved, cap_exact)
     }
 
     pub fn activity(&self) -> Vec<HistoryEntry> {
-        self.raw.history.entries()
+        self.history.entries()
     }
 
     pub fn outgoing_recipients(&self, signature: Signature) -> Vec<Pubkey> {
-        let history = &self.raw.history;
+        let history = &self.history;
         let owned: HashSet<_> = history.utxos.iter().map(|utxo| utxo.utxo_hash).collect();
         let mut recipients = BTreeSet::new();
         for tx in history
@@ -103,23 +106,22 @@ impl ScanResult {
     }
 
     pub fn spendable_utxos(&self) -> Vec<&WalletUtxo> {
-        self.raw
-            .spendable
+        self.spendable
             .utxos()
             .filter(|utxo| is_spend_eligible(utxo) && !self.reserved.contains(&utxo.nullifier))
             .collect()
     }
 
     pub fn unresolved_asset_ids(&self) -> &BTreeSet<u64> {
-        &self.raw.history.unknown_asset_ids
+        &self.history.unknown_asset_ids
     }
 
     pub fn unresolved_mints(&self) -> &BTreeSet<Pubkey> {
-        &self.raw.history.unknown_mints
+        &self.history.unknown_mints
     }
 
     pub fn asset_registry(&self) -> &AssetRegistry {
-        &self.raw.asset_registry
+        &self.asset_registry
     }
 
     pub fn reserved_nullifiers(&self) -> &HashSet<[u8; 32]> {
@@ -136,14 +138,16 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 let state = self.state();
                 (state.reserved_nullifiers(), state.settled_epoch)
             };
-            let raw = self.scan_raw()?;
+            let output = self.scan_raw()?;
             let state = self.state();
             if state.settled_epoch != epoch_before {
                 continue;
             }
             reserved.extend(state.reserved_nullifiers());
             return Ok(ScanResult {
-                raw,
+                spendable: output.spendable,
+                history: output.history,
+                asset_registry: output.asset_registry,
                 reserved,
                 max_spend_inputs: self.max_spend_inputs,
             });
@@ -153,7 +157,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         })
     }
 
-    pub(crate) fn scan_raw(&self) -> Result<UtxoScanResult, WalletError> {
+    pub(crate) fn scan_raw(&self) -> Result<ScanOutput, WalletError> {
         let caught_up = self.caught_up()?;
         let finalized_slot = match self.client.get_finalized_slot() {
             Ok(slot) => Some(slot),
@@ -164,7 +168,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             let state = self.state();
             (state.assets.registry.clone(), state.scan_checkpoint.clone())
         };
-        let mut scan = UtxoScan::new(&self.keys, &registry)
+        let mut scan = ResumableScan::new(&self.keys, &registry)
             .with_indexer_config(caught_up)
             .with_asset_discovery();
         if let Some(finalized) = finalized_slot {

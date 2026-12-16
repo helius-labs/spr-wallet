@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use solana_pubkey::Pubkey;
-use spr_client::{fetch_asset_id, BlockingIndexer, BlockingRpc, ClientError, Rpc, UtxoScanResult};
+use spr_client::{fetch_asset_id, BlockingIndexer, BlockingRpc, ClientError, Rpc};
 use spr_interface::pda;
 use spr_transaction::{AssetRegistry, TransactionError, SOL_MINT};
 
-use crate::{error::WalletError, wallet::Wallet};
+use crate::{checkpoint::ScanOutput, error::WalletError, wallet::Wallet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Asset {
@@ -22,7 +22,7 @@ pub(crate) struct AssetCache {
 impl AssetCache {
     /// Retain registry mappings learned by a scan, resetting on conflict so the
     /// next scan refreshes from chain.
-    pub(crate) fn learn(&mut self, scan: &Result<UtxoScanResult, ClientError>) {
+    pub(crate) fn learn(&mut self, scan: &Result<ScanOutput, ClientError>) {
         match scan {
             Ok(scan) => self.registry = scan.asset_registry.clone(),
             Err(

@@ -13,10 +13,10 @@ use spr_client::{
         build_registration_transaction_sync, fetch_user_record_optional_checked,
         resolved_address_from_record, set_merge_encryption_instruction,
     },
-    BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, InstructionProof,
-    MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc, SignedPrivateTransaction,
-    SpendProof, Submission, TransactionSize, UnsignedMessage, MERGE_CU_LIMIT,
-    NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, HistoryFilters,
+    InstructionProof, MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc,
+    SignedPrivateTransaction, SpendProof, Submission, TransactionSize, UnsignedMessage,
+    MERGE_CU_LIMIT, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_instruction::instruction::{
     AssetDeposit, CreateAssociatedTokenAccount, CreateSplInterface, Deposit, DepositAsset,
@@ -188,9 +188,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             }),
         };
         let address = self.keys.shielded_address();
+        let output_tree_id = self.resolve_output_tree_id()?;
         instructions.push(
             Deposit {
-                tree: pda::tree(0),
+                tree: pda::tree(output_tree_id),
                 depositor: self.owner,
                 deposits: vec![AssetDeposit {
                     asset: deposit_asset,
@@ -345,9 +346,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             Ok(select_merge(utxos, asset.mint, max_inputs, reserved)?)
         })?;
 
-        let tree_id = inputs[0].tree_id();
         let merge = MergeTransaction::new(inputs)?
-            .with_output_tree_id(tree_id)
             .with_expiry(merge_expiry())
             .encrypt(&self.keys)?;
         let amount = merge.output_utxo.amount;
@@ -499,6 +498,18 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         } else {
             Err(WalletError::AssetNotSupported { mint })
         }
+    }
+
+    fn resolve_output_tree_id(&self) -> Result<u16, WalletError> {
+        let view_tag = self.keys.shielded_address().viewing_pubkey.u();
+        let page = self.client.get_encrypted_utxos_by_tags(
+            vec![view_tag],
+            None,
+            Some(1),
+            HistoryFilters::default(),
+            Some(self.caught_up()?),
+        )?;
+        Ok(page.output_tree_id.unwrap_or(0))
     }
 
     fn effective_priority_fee(&self, override_fee: Option<u64>) -> Option<u64> {

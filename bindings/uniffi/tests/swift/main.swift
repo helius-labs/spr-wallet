@@ -212,6 +212,7 @@ do {
 }
 
 let saved = try await wallet.exportKeys()
+check(saved.owner == account, "exported keys record their owner")
 let reopened = try await SprWallet.openWithKeys(
     config: config,
     solanaPubkey: account,
@@ -219,6 +220,18 @@ let reopened = try await SprWallet.openWithKeys(
     transport: transport
 )
 check(wallet.shieldedAddress() == reopened.shieldedAddress(), "the exported keys open the same wallet")
+
+do {
+    _ = try await SprWallet.openWithKeys(
+        config: config,
+        solanaPubkey: stranger,
+        keys: saved,
+        transport: transport
+    )
+    check(false, "exported keys cannot open another owner's wallet")
+} catch WalletError.InvalidWalletKeys {
+    check(true, "exported keys cannot open another owner's wallet, as WalletError")
+}
 
 await wallet.discard()
 do {

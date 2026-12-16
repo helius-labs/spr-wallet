@@ -1967,14 +1967,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WalletKeys dco_decode_wallet_keys(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return WalletKeys(
-      viewingPrivateKey: dco_decode_list_prim_u_8_strict(arr[0]),
-      viewingPublicKey: dco_decode_list_prim_u_8_strict(arr[1]),
-      nullifierPrivateKey: dco_decode_list_prim_u_8_strict(arr[2]),
-      nullifierPublicKey: dco_decode_list_prim_u_8_strict(arr[3]),
-      retiredViewingPrivateKeys: dco_decode_list_list_prim_u_8_strict(arr[4]),
+      owner: dco_decode_String(arr[0]),
+      viewingPrivateKey: dco_decode_list_prim_u_8_strict(arr[1]),
+      viewingPublicKey: dco_decode_list_prim_u_8_strict(arr[2]),
+      nullifierPrivateKey: dco_decode_list_prim_u_8_strict(arr[3]),
+      nullifierPublicKey: dco_decode_list_prim_u_8_strict(arr[4]),
+      retiredViewingPrivateKeys: dco_decode_list_list_prim_u_8_strict(arr[5]),
     );
   }
 
@@ -2868,6 +2869,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   WalletKeys sse_decode_wallet_keys(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_owner = sse_decode_String(deserializer);
     var var_viewingPrivateKey = sse_decode_list_prim_u_8_strict(deserializer);
     var var_viewingPublicKey = sse_decode_list_prim_u_8_strict(deserializer);
     var var_nullifierPrivateKey = sse_decode_list_prim_u_8_strict(deserializer);
@@ -2876,6 +2878,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     return WalletKeys(
+      owner: var_owner,
       viewingPrivateKey: var_viewingPrivateKey,
       viewingPublicKey: var_viewingPublicKey,
       nullifierPrivateKey: var_nullifierPrivateKey,
@@ -3740,6 +3743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_wallet_keys(WalletKeys self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.owner, serializer);
     sse_encode_list_prim_u_8_strict(self.viewingPrivateKey, serializer);
     sse_encode_list_prim_u_8_strict(self.viewingPublicKey, serializer);
     sse_encode_list_prim_u_8_strict(self.nullifierPrivateKey, serializer);

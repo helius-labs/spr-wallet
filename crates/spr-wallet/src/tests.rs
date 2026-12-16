@@ -68,6 +68,7 @@ struct MockState {
     pause_read: Option<(Arc<Barrier>, Arc<Barrier>)>,
     slot: u64,
     finalized_slot: Option<u64>,
+    output_tree_id: Option<u16>,
     scan_floors: Vec<Option<u64>>,
     block_height: u64,
     accounts: HashMap<Pubkey, Account>,
@@ -103,6 +104,7 @@ impl MockBackend {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(MockState {
             slot: SLOT,
+            output_tree_id: Some(TREE),
             block_height: 1,
             ..Default::default()
         })))
@@ -261,7 +263,7 @@ impl Rpc for MockBackend {
                 block_time: 0,
                 slot: state.slot,
             },
-            output_tree_id: Some(TREE),
+            output_tree_id: state.output_tree_id,
             data,
             pagination_token: None,
         })
@@ -282,7 +284,7 @@ impl Rpc for MockBackend {
                 block_time: 0,
                 slot: state.slot,
             },
-            output_tree_id: Some(TREE),
+            output_tree_id: state.output_tree_id,
             data: Vec::new(),
             pagination_token: None,
         })
@@ -320,7 +322,7 @@ impl Rpc for MockBackend {
                 block_time: 0,
                 slot: state.slot,
             },
-            output_tree_id: Some(TREE),
+            output_tree_id: state.output_tree_id,
             data,
             pagination_token: None,
         };
@@ -2555,4 +2557,313 @@ fn wallet_scan_resumes_from_finalized_checkpoint() {
         .scan_floors
         .iter()
         .all(|floor| *floor == Some(25)));
+}
+
+#[test]
+fn exported_keys_reject_restoration_under_another_owner() {
+    let signer = Keypair::new();
+    let other = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let exported = wallet.export_keys();
+    assert_eq!(exported.owner, signer.pubkey());
+
+    // Importing under a different owner fails.
+    let restored = Wallet::from_keys(other.pubkey(), exported.clone(), test_client(&backend));
+    assert_eq!(restored.err(), Some(WalletError::InvalidWalletKeys));
+
+    // Tampering the recorded owner also fails even when passing the original owner.
+    let mut tampered = exported;
+    tampered.owner = other.pubkey();
+    let restored = Wallet::from_keys(signer.pubkey(), tampered, test_client(&backend));
+    assert_eq!(restored.err(), Some(WalletError::InvalidWalletKeys));
+}
+
+#[test]
+fn signature_reconcile_settles_matching_local_pending_entries() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let nf = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 1_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(pending.id(), &[sig]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+    assert!(wallet.state().reserved_nullifiers().contains(&nf));
+
+    // Confirmed on-chain failure via ReconcileTarget::Signature settles the matching local entry.
+    backend
+        .state()
+        .history_statuses
+        .entry(sig)
+        .or_default()
+        .push_back(Ok(Some(confirmed_status(
+            SLOT,
+            Some(ChainError::AccountNotFound),
+        ))));
+    assert!(wallet
+        .reconcile(ReconcileTarget::Signature {
+            signature: sig,
+            last_valid_block_height: None,
+            needs_indexing: true,
+        })
+        .is_err());
+    let scan = wallet.scan().unwrap();
+    assert_eq!(scan.balance(SOL_MINT), 1_000);
+    assert_eq!(scan.max_spendable(SOL_MINT, 1), 1_000);
+
+    // A locally tracked Spend keeps its reservation when confirmed-but-unindexed,
+    // even if the caller passes needs_indexing = false, and settles once indexed.
+    let pending2 = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 1_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig2 = signer.sign_message(&pending2.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(pending2.id(), &[sig2]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+    backend
+        .state()
+        .history_statuses
+        .entry(sig2)
+        .or_default()
+        .push_back(Ok(Some(confirmed_status(SLOT, None))));
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::Signature {
+                signature: sig2,
+                last_valid_block_height: None,
+                needs_indexing: false,
+            })
+            .unwrap(),
+        TransactionOutcome::PendingIndexing {
+            signature: sig2,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().contains(&nf));
+
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sig2, indexed_response(SLOT, SLOT, sig2));
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::Signature {
+                signature: sig2,
+                last_valid_block_height: None,
+                needs_indexing: false,
+            })
+            .unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sig2,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+}
+
+#[test]
+fn scan_keeps_proofless_deposits_with_same_leaf_index_on_different_trees() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    backend.state().finalized_slot = Some(8);
+    // Same seed produces the same tx signature and leaf index on two distinct trees.
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 1_000, 1, 2, 0);
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 500, 1, 2, 1);
+    {
+        let mut s = backend.state();
+        let other = s.encrypted_utxos.pop().unwrap();
+        assert_eq!(s.encrypted_utxos[0].signature, other.signature);
+        s.encrypted_utxos[0].outputs.extend(other.outputs);
+    }
+    let full = wallet.scan().unwrap().balance(SOL_MINT);
+    let resumed = wallet.scan().unwrap().balance(SOL_MINT);
+    assert_eq!((full, resumed), (1_500, 1_500));
+}
+
+#[test]
+fn deposit_and_merge_follow_current_output_tree_on_rollover() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // Deposit before any scan queries the current output tree from the indexer.
+    let before_scan = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    assert!(before_scan
+        .message()
+        .static_account_keys()
+        .contains(&pda::tree(TREE)));
+
+    // After tree rollover, deposits immediately target the new output tree.
+    backend.state().output_tree_id = Some(5);
+    let after_rollover = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    assert!(after_rollover
+        .message()
+        .static_account_keys()
+        .contains(&pda::tree(5)));
+
+    // Without an advertised output tree, deposits fall back to tree 0.
+    backend.state().output_tree_id = None;
+    let fallback = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    assert!(fallback
+        .message()
+        .static_account_keys()
+        .contains(&pda::tree(0)));
+
+    // Merges spending inputs from tree 0 target the current output tree (5) rather than tree 0.
+    backend.state().output_tree_id = Some(5);
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &wallet.shielded_address(),
+        true,
+        true,
+    );
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 1_000, 1, 2, 0);
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 2_000, 2, 3, 0);
+    let captured_output_tree = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&captured_output_tree);
+    backend.state().prover_hook = Some(Arc::new(move |req| {
+        if req.url.contains("/prove/") {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            *capture.lock().unwrap() = body
+                .get("output_tree_id")
+                .or_else(|| body.get("outputTreeId"))
+                .cloned();
+        }
+        Ok(invalid_proof_response(req))
+    }));
+    assert_eq!(
+        wallet.prepare_merge(None, None, None, None).unwrap_err(),
+        WalletError::ProofInvalid
+    );
+    let seen_tree = captured_output_tree
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("prover saw output tree id");
+    assert!(
+        seen_tree == json!(5) || seen_tree == json!("5") || seen_tree == json!("0x5"),
+        "expected merge output tree 5, got {seen_tree}"
+    );
+}
+
+#[test]
+fn outgoing_recipients_by_signature_matches_single_signature_lookup() {
+    let signer = Keypair::new();
+    let recipient_a = Keypair::new();
+    let recipient_b = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let nf1 = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    let nf2 = add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 3);
+
+    let confidential_slot = |view_tag: [u8; 32], hash: [u8; 32]| OutputSlot {
+        view_tag,
+        output_context: OutputContext {
+            hash,
+            tree_id: TREE,
+            leaf_index: 0,
+        },
+        payload: borsh::to_vec(&spr_event::OutputDataEncoding::Encrypted(vec![
+            spr_transaction::serialization::scheme::EncryptedScheme::Confidential.as_byte(),
+            0,
+            1,
+        ]))
+        .unwrap(),
+    };
+    let sig1 = Signature::from([31; 64]);
+    let sig2 = Signature::from([32; 64]);
+    let self_tag = wallet
+        .shielded_address()
+        .signing_pubkey
+        .confidential_view_tag()
+        .unwrap();
+    backend.state().nullifier_txs.push(TransactionEvents {
+        signature: sig1,
+        slot: 5,
+        events: vec![ShieldedTransaction {
+            tx_signature: sig1,
+            slot: 5,
+            event_index: Some(0),
+            tx_viewing_pk: None,
+            salt: None,
+            proofless: false,
+            ring_config: None,
+            ring_program_id: None,
+            nullifiers: vec![nf1],
+            output_slots: vec![
+                confidential_slot(recipient_a.pubkey().to_bytes(), [1; 32]),
+                confidential_slot(self_tag, [2; 32]),
+            ],
+            messages: Vec::new(),
+        }],
+    });
+    backend.state().nullifier_txs.push(TransactionEvents {
+        signature: sig2,
+        slot: 6,
+        events: vec![ShieldedTransaction {
+            tx_signature: sig2,
+            slot: 6,
+            event_index: Some(0),
+            tx_viewing_pk: None,
+            salt: None,
+            proofless: false,
+            ring_config: None,
+            ring_program_id: None,
+            nullifiers: vec![nf2],
+            output_slots: vec![
+                confidential_slot(recipient_b.pubkey().to_bytes(), [3; 32]),
+                confidential_slot(recipient_a.pubkey().to_bytes(), [4; 32]),
+            ],
+            messages: Vec::new(),
+        }],
+    });
+
+    let scan = wallet.scan().unwrap();
+    let by_sig = scan.outgoing_recipients_by_signature();
+    assert_eq!(by_sig.get(&sig1), Some(&scan.outgoing_recipients(sig1)));
+    assert_eq!(by_sig.get(&sig2), Some(&scan.outgoing_recipients(sig2)));
+    assert_eq!(by_sig[&sig1], vec![recipient_a.pubkey()]);
+    let mut expected_two = vec![recipient_a.pubkey(), recipient_b.pubkey()];
+    expected_two.sort();
+    assert_eq!(by_sig[&sig2], expected_two);
 }

@@ -45,6 +45,19 @@ jobs:
       - name: Run Swift binding tests
         run: bindings/uniffi/scripts/test-swift.sh
 
+  kotlin:
+    name: Kotlin bindings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: kotlin-tests
+      - name: Run Kotlin binding tests
+        run: bindings/uniffi/scripts/test-kotlin.sh
+
   flutter:
     name: Flutter analyze & tests
     runs-on: ubuntu-latest
@@ -52,12 +65,19 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: flutter-tests
+      - name: Build native Flutter bridge library
+        run: cargo build -p spr_mobile
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.7
           cache: true
       - name: Flutter analyze and test
         working-directory: bindings/flutter
+        env:
+          SPR_MOBILE_LIB_PATH: ${{ github.workspace }}/target/debug/libspr_mobile.so
         run: flutter pub get && flutter analyze && flutter test
       - name: Cargokit build tool tests
         working-directory: bindings/flutter/cargokit/build_tool

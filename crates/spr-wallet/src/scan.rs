@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
@@ -84,25 +84,31 @@ impl ScanResult {
             .iter()
             .filter(|tx| tx.tx_signature == signature)
         {
-            if tx.ring_config.is_some() || tx.ring_program_id.is_some() {
-                continue;
-            }
-            for slot in &tx.output_slots {
-                if history.view_tags.contains(&slot.view_tag)
-                    || owned.contains(&slot.output_context.hash)
-                {
-                    continue;
-                }
-                if matches!(
-                    slot.output_data(),
-                    Some(OutputDataEncoding::Encrypted(blob))
-                        if blob.first() == Some(&EncryptedScheme::Confidential.as_byte())
-                ) {
-                    recipients.insert(Pubkey::new_from_array(slot.view_tag));
-                }
-            }
+            collect_outgoing_recipients(tx, &history.view_tags, &owned, &mut recipients);
         }
         recipients.into_iter().collect()
+    }
+
+    /// Confidential recipient addresses for every outgoing transaction in
+    /// `history`, computed in a single pass.
+    pub fn outgoing_recipients_by_signature(&self) -> HashMap<Signature, Vec<Pubkey>> {
+        let history = &self.history;
+        let owned: HashSet<_> = history.utxos.iter().map(|utxo| utxo.utxo_hash).collect();
+        let mut by_signature: HashMap<Signature, BTreeSet<Pubkey>> = HashMap::new();
+        for tx in &history.transactions {
+            let mut recipients = BTreeSet::new();
+            collect_outgoing_recipients(tx, &history.view_tags, &owned, &mut recipients);
+            if !recipients.is_empty() {
+                by_signature
+                    .entry(tx.tx_signature)
+                    .or_default()
+                    .extend(recipients);
+            }
+        }
+        by_signature
+            .into_iter()
+            .map(|(signature, recipients)| (signature, recipients.into_iter().collect()))
+            .collect()
     }
 
     pub fn spendable_utxos(&self) -> Vec<&WalletUtxo> {
@@ -199,5 +205,28 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             poll: self.client.indexer_config().poll,
             require_slot: Some(self.client.get_slot()?),
         })
+    }
+}
+
+fn collect_outgoing_recipients(
+    tx: &spr_client::ShieldedTransaction,
+    view_tags: &BTreeSet<[u8; 32]>,
+    owned: &HashSet<[u8; 32]>,
+    recipients: &mut BTreeSet<Pubkey>,
+) {
+    if tx.ring_config.is_some() || tx.ring_program_id.is_some() {
+        return;
+    }
+    for slot in &tx.output_slots {
+        if view_tags.contains(&slot.view_tag) || owned.contains(&slot.output_context.hash) {
+            continue;
+        }
+        if matches!(
+            slot.output_data(),
+            Some(OutputDataEncoding::Encrypted(blob))
+                if blob.first() == Some(&EncryptedScheme::Confidential.as_byte())
+        ) {
+            recipients.insert(Pubkey::new_from_array(slot.view_tag));
+        }
     }
 }

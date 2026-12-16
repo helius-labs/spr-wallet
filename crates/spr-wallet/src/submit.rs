@@ -184,14 +184,43 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 signature,
                 last_valid_block_height,
                 needs_indexing,
-            } => (
-                None,
-                ReconcileStep::PollRpc {
-                    signature,
-                    last_valid_block_height,
-                },
-                needs_indexing,
-            ),
+            } => {
+                let state = self.state();
+                let matched = state
+                    .pending
+                    .iter()
+                    .find_map(|(&id, entry)| match entry.state {
+                        PendingState::Submitted {
+                            signature: existing,
+                            last_valid_block_height: entry_height,
+                        } if existing == signature => Some((
+                            Some(id),
+                            ReconcileStep::PollRpc {
+                                signature,
+                                last_valid_block_height: last_valid_block_height
+                                    .or(Some(entry_height)),
+                            },
+                            needs_indexing || entry.needs_indexing,
+                        )),
+                        PendingState::Confirmed {
+                            signature: existing,
+                            slot,
+                        } if existing == signature => Some((
+                            Some(id),
+                            ReconcileStep::PollIndexer { signature, slot },
+                            needs_indexing || entry.needs_indexing,
+                        )),
+                        _ => None,
+                    });
+                matched.unwrap_or((
+                    None,
+                    ReconcileStep::PollRpc {
+                        signature,
+                        last_valid_block_height,
+                    },
+                    needs_indexing,
+                ))
+            }
         };
         match step {
             ReconcileStep::PollRpc {

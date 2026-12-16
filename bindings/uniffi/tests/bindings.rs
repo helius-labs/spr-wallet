@@ -429,6 +429,7 @@ fn deposit_can_be_cancelled_or_signed_externally_and_reconciled() {
 #[test]
 fn wallet_keys_debug_redacts_private_fields() {
     let keys = spr_uniffi::WalletKeys {
+        owner: Keypair::new().pubkey().to_string(),
         viewing_private_key: vec![111; 32],
         viewing_public_key: vec![2; 33],
         nullifier_private_key: vec![112; 31],
@@ -441,4 +442,24 @@ fn wallet_keys_debug_redacts_private_fields() {
     }
     assert!(formatted.contains("<redacted>"));
     assert!(formatted.contains("<1 redacted>"));
+}
+
+#[test]
+fn open_with_keys_rejects_mismatched_owner() {
+    let signer = Keypair::new();
+    let other = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    assert_eq!(keys.owner, signer.pubkey().to_string());
+    assert_eq!(
+        block_on(SprWallet::open_with_keys(
+            config(),
+            other.pubkey().to_string(),
+            keys,
+            transport,
+        ))
+        .err(),
+        Some(WalletError::InvalidWalletKeys)
+    );
 }

@@ -12,10 +12,11 @@ pub fn derivation_message(owner: &Pubkey) -> Vec<u8> {
     derivation::ed25519_derivation_message(&owner.to_bytes())
 }
 
-/// Exportable viewing and nullifier keys. Private fields are zeroized on drop
-/// and redacted in `Debug`.
+/// Exportable viewing and nullifier keys bound to their Solana owner. Private
+/// fields are zeroized on drop and redacted in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WalletKeys {
+    pub owner: Pubkey,
     pub viewing_private_key: [u8; 32],
     pub viewing_public_key: [u8; 33],
     pub nullifier_private_key: [u8; 31],
@@ -36,6 +37,7 @@ impl Drop for WalletKeys {
 impl fmt::Debug for WalletKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WalletKeys")
+            .field("owner", &self.owner)
             .field("viewing_private_key", &"<redacted>")
             .field("viewing_public_key", &self.viewing_public_key)
             .field("nullifier_private_key", &"<redacted>")
@@ -70,6 +72,9 @@ pub(crate) fn import_keys(
     owner: &Pubkey,
     saved: WalletKeys,
 ) -> Result<LocalShieldedKeys, WalletError> {
+    if saved.owner != *owner {
+        return Err(WalletError::InvalidWalletKeys);
+    }
     let viewing = ViewingKey::from_canonical_bytes(&saved.viewing_private_key)
         .map_err(|_| WalletError::InvalidWalletKeys)?;
     let nullifier = NullifierKey::from_secret(saved.nullifier_private_key);
@@ -93,7 +98,7 @@ pub(crate) fn import_keys(
     build_local_keys(owner, nullifier, viewing_keys)
 }
 
-pub(crate) fn export_keys(keys: &LocalShieldedKeys) -> WalletKeys {
+pub(crate) fn export_keys(owner: Pubkey, keys: &LocalShieldedKeys) -> WalletKeys {
     let address = keys.shielded_address();
     let retired_viewing_private_keys = keys
         .viewing_keys()
@@ -102,6 +107,7 @@ pub(crate) fn export_keys(keys: &LocalShieldedKeys) -> WalletKeys {
         .map(|key| *key.secret_bytes())
         .collect();
     WalletKeys {
+        owner,
         viewing_private_key: *keys.viewing_key().secret_bytes(),
         viewing_public_key: *address.viewing_pubkey.as_bytes(),
         nullifier_private_key: *keys.nullifier_key().secret(),

@@ -2309,12 +2309,14 @@ impl SseDecode for crate::api::error::WalletError {
 impl SseDecode for crate::api::types::WalletKeys {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_owner = <String>::sse_decode(deserializer);
         let mut var_viewingPrivateKey = <Vec<u8>>::sse_decode(deserializer);
         let mut var_viewingPublicKey = <Vec<u8>>::sse_decode(deserializer);
         let mut var_nullifierPrivateKey = <Vec<u8>>::sse_decode(deserializer);
         let mut var_nullifierPublicKey = <Vec<u8>>::sse_decode(deserializer);
         let mut var_retiredViewingPrivateKeys = <Vec<Vec<u8>>>::sse_decode(deserializer);
         return crate::api::types::WalletKeys {
+            owner: var_owner,
             viewing_private_key: var_viewingPrivateKey,
             viewing_public_key: var_viewingPublicKey,
             nullifier_private_key: var_nullifierPrivateKey,
@@ -3045,6 +3047,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::error::WalletError>
 impl flutter_rust_bridge::IntoDart for crate::api::types::WalletKeys {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.owner.into_into_dart().into_dart(),
             self.viewing_private_key.into_into_dart().into_dart(),
             self.viewing_public_key.into_into_dart().into_dart(),
             self.nullifier_private_key.into_into_dart().into_dart(),
@@ -3801,6 +3804,7 @@ impl SseEncode for crate::api::error::WalletError {
 impl SseEncode for crate::api::types::WalletKeys {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.owner, serializer);
         <Vec<u8>>::sse_encode(self.viewing_private_key, serializer);
         <Vec<u8>>::sse_encode(self.viewing_public_key, serializer);
         <Vec<u8>>::sse_encode(self.nullifier_private_key, serializer);

@@ -270,10 +270,14 @@ impl SprWallet {
     pub async fn prepare_merging(
         &self,
         enabled: bool,
+        fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<Arc<PreparedTransaction>>, WalletError> {
-        self.prepare_opt(move |wallet| Ok(wallet.prepare_merging(enabled, priority_fee_lamports)?))
-            .await
+        self.prepare_opt(move |wallet| {
+            let fee_payer = parse_opt_pubkey(fee_payer)?;
+            Ok(wallet.prepare_merging(enabled, fee_payer, priority_fee_lamports)?)
+        })
+        .await
     }
 
     pub async fn prepare_deposit(

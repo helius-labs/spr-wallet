@@ -146,7 +146,7 @@ impl Wallet {
     ) -> Result<Option<PreparedTransaction>, WalletError> {
         Ok(self
             .0
-            .prepare_merging(enabled, priority_fee_lamports)?
+            .prepare_merging(enabled, None, priority_fee_lamports)?
             .map(PreparedTransaction))
     }
 

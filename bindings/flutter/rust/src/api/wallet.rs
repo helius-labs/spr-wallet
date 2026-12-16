@@ -158,8 +158,9 @@ impl Wallet {
     ) -> Result<PreparedTransaction, WalletError> {
         let mint = parse_opt_pubkey(mint)?;
         Ok(PreparedTransaction(self.0.prepare_deposit(
-            mint,
-            amount,
+            vec![spr_wallet::DepositAmount::new(mint, amount)],
+            None,
+            None,
             priority_fee_lamports,
         )?))
     }

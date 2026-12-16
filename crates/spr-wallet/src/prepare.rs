@@ -20,10 +20,12 @@ use spr_client::{
 };
 use spr_instruction::instruction::{
     AssetDeposit, CreateAssociatedTokenAccount, CreateSplInterface, Deposit, DepositAsset,
-    DepositSplAccounts, Transact,
+    DepositBuildError, DepositSplAccounts, Transact,
 };
 use spr_interface::{
-    instruction::instruction_data::transact::TransactProof, pda, state::ProtocolConfig,
+    instruction::{instruction_data::transact::TransactProof, MAX_DEPOSIT_ASSETS},
+    pda,
+    state::ProtocolConfig,
     MAX_INPUT_TREES, PROGRAM_ID_PUBKEY,
 };
 use spr_keypair::ShieldedAddress;
@@ -34,19 +36,35 @@ use spr_transaction::{
     },
     is_spend_eligible, max_spend_inputs_for_outputs, select_merge, select_spend_with_limit,
     utxo::SppProofInputUtxo,
-    TransactionError, WalletUtxo,
+    TransactionError, WalletUtxo, SOL_MINT,
 };
 use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme, UserRecord};
 
 use crate::{
     error::WalletError,
-    pending::{Operation, Payment, PreparedTransaction, PreparingGuard},
+    pending::{DepositAmount, Operation, Payment, PreparedTransaction, PreparingGuard},
     wallet::Wallet,
 };
 
 const CREATE_TOKEN_ACCOUNT_UNITS: u32 = 40_000;
 const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
 const MERGE_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+/// The pool's instructions of a deposit into this wallet's private balance,
+/// for a caller that puts them in a transaction of its own: a multisig or a
+/// program that signs for the depositor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepositInstructions {
+    /// The creation of each interface in `created_spl_interfaces`, then the
+    /// one `deposit`. The depositor signs every one.
+    pub instructions: Vec<Instruction>,
+    pub depositor: Pubkey,
+    /// One entry per asset, in the order asked for.
+    pub deposits: Vec<DepositAmount>,
+    /// The mints the pool had not registered: the depositor creates their
+    /// interface, and pays its rent.
+    pub created_spl_interfaces: Vec<Pubkey>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegistrationStatus {
@@ -153,71 +171,143 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         )))
     }
 
+    /// Prepare a deposit of `depositor`'s public funds into this wallet's
+    /// private balance: one output per entry of `deposits`, of up to five
+    /// different assets, each named once.
+    ///
+    /// `depositor` is the wallet's owner when `None`. Another account can
+    /// deposit just as well: the pool credits the shielded address the
+    /// deposit names, whoever pays. `fee_payer` is the depositor when `None`.
+    /// The depositor and the fee payer sign; the owner signs only as one of
+    /// them.
+    ///
+    /// A mint the pool has not registered gets its interface created first,
+    /// by the depositor, where the protocol lets it.
     pub fn prepare_deposit(
         &self,
-        mint: Option<Pubkey>,
-        amount: u64,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<Pubkey>,
+        fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<PreparedTransaction, WalletError> {
-        if amount == 0 {
-            return Err(WalletError::AmountZero);
-        }
-        let (asset, registered) = self.resolve_for_deposit(mint)?;
-        let mut instructions = Vec::with_capacity(2);
-        if let (false, Some(token_program)) = (registered, asset.token_program) {
-            self.check_spl_interface_creation(asset.mint)?;
-            instructions.push(
-                CreateSplInterface {
-                    authority: self.owner,
-                    mint: asset.mint,
-                    token_program,
-                }
-                .instruction(),
-            );
-        }
-        let deposit_asset = match asset.token_program {
-            None => DepositAsset::Sol,
-            Some(token_program) => DepositAsset::Spl(DepositSplAccounts {
-                mint: asset.mint,
-                user_token: pda::associated_token_address_with_program(
-                    &self.owner,
-                    &asset.mint,
-                    &token_program,
-                ),
-                token_program,
-            }),
-        };
-        let address = self.keys.shielded_address();
-        let output_tree_id = self.resolve_output_tree_id()?;
-        instructions.push(
-            Deposit {
-                tree: pda::tree(output_tree_id),
-                depositor: self.owner,
-                deposits: vec![AssetDeposit {
-                    asset: deposit_asset,
-                    view_tag: address.viewing_pubkey.u(),
-                    owner: address.owner_hash()?,
-                    amount,
-                    memo: None,
-                }],
-            }
-            .instruction()?,
-        );
+        let built = self.deposit_instructions(deposits, depositor)?;
+        let payer = fee_payer.unwrap_or(built.depositor);
         let blockhash = self.client.get_latest_blockhash()?;
         let budget = with_priority_fee(
-            ComputeBudgetConfig::for_instruction_count(instructions.len()),
+            ComputeBudgetConfig::for_instruction_count(built.instructions.len()),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let unsigned = UnsignedMessage::compile(&self.owner, instructions, blockhash, budget)?;
+        let unsigned = UnsignedMessage::compile(&payer, built.instructions, blockhash, budget)?;
         Ok(self.state().insert_prepared(
             self.id,
             Operation::Deposit {
-                mint: asset.mint,
-                amount,
-                creates_spl_interface: !registered,
+                depositor: built.depositor,
+                deposits: built.deposits,
+                created_spl_interfaces: built.created_spl_interfaces,
             },
             unsigned,
         ))
+    }
+
+    /// The instructions [`Self::prepare_deposit`] compiles, and no message:
+    /// for a depositor that cannot sign a transaction of its own, such as a
+    /// multisig vault, whose caller wraps them.
+    ///
+    /// Nothing is kept of them: no pending entry, nothing reserved. A caller
+    /// that sent them follows the transaction with
+    /// [`ReconcileTarget::Signature`](crate::ReconcileTarget::Signature).
+    pub fn deposit_instructions(
+        &self,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<Pubkey>,
+    ) -> Result<DepositInstructions, WalletError> {
+        let depositor = depositor.unwrap_or(self.owner);
+        if deposits.is_empty() {
+            return Err(DepositBuildError::EmptyBatch.into());
+        }
+        // Each entry is an asset of its own, so more entries than the pool
+        // takes assets can never build: said before anything is read.
+        if deposits.len() > MAX_DEPOSIT_ASSETS {
+            return Err(DepositBuildError::TooManyAssets {
+                count: deposits.len(),
+                max: MAX_DEPOSIT_ASSETS,
+            }
+            .into());
+        }
+        if deposits.iter().any(|deposit| deposit.amount == 0) {
+            return Err(WalletError::AmountZero);
+        }
+        let address = self.keys.shielded_address();
+        let view_tag = address.viewing_pubkey.u();
+        let owner = address.owner_hash()?;
+
+        let mut named = Vec::with_capacity(deposits.len());
+        let mut creations = Vec::new();
+        let mut created_spl_interfaces = Vec::new();
+        let mut entries = Vec::with_capacity(deposits.len());
+        for deposit in &deposits {
+            let (asset, registered) = self.resolve_for_deposit(deposit.mint)?;
+            if named
+                .iter()
+                .any(|kept: &DepositAmount| kept.mint.unwrap_or(SOL_MINT) == asset.mint)
+            {
+                return Err(WalletError::DuplicateDepositAsset { mint: asset.mint });
+            }
+            let deposit_asset = match asset.token_program {
+                None => DepositAsset::Sol,
+                Some(token_program) => {
+                    if !registered {
+                        self.check_spl_interface_creation(asset.mint, depositor)?;
+                        creations.push(
+                            CreateSplInterface {
+                                authority: depositor,
+                                mint: asset.mint,
+                                token_program,
+                            }
+                            .instruction(),
+                        );
+                        created_spl_interfaces.push(asset.mint);
+                    }
+                    DepositAsset::Spl(DepositSplAccounts {
+                        mint: asset.mint,
+                        user_token: pda::associated_token_address_with_program(
+                            &depositor,
+                            &asset.mint,
+                            &token_program,
+                        ),
+                        token_program,
+                    })
+                }
+            };
+            entries.push(AssetDeposit {
+                asset: deposit_asset,
+                view_tag,
+                owner,
+                amount: deposit.amount,
+                memo: None,
+            });
+            named.push(DepositAmount {
+                mint: asset.token_program.map(|_| asset.mint),
+                amount: deposit.amount,
+            });
+        }
+
+        let output_tree_id = self.resolve_output_tree_id()?;
+        let mut instructions = creations;
+        instructions.push(
+            Deposit {
+                tree: pda::tree(output_tree_id),
+                depositor,
+                deposits: entries,
+            }
+            .instruction()?,
+        );
+        Ok(DepositInstructions {
+            instructions,
+            depositor,
+            deposits: named,
+            created_spl_interfaces,
+        })
     }
 
     pub fn prepare_spend(
@@ -482,7 +572,11 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         Ok(missing)
     }
 
-    fn check_spl_interface_creation(&self, mint: Pubkey) -> Result<(), WalletError> {
+    fn check_spl_interface_creation(
+        &self,
+        mint: Pubkey,
+        authority: Pubkey,
+    ) -> Result<(), WalletError> {
         let address = pda::protocol_config();
         let account = self
             .client
@@ -492,7 +586,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let config = ProtocolConfig::from_account_bytes(&account.data)
             .map_err(|failure| ClientError::InvalidProtocolConfig(format!("{failure:?}")))?;
         if config.allows_permissionless_spl_interface_creation()
-            || config.check_protocol_authority(&self.owner).is_ok()
+            || config.check_protocol_authority(&authority).is_ok()
         {
             Ok(())
         } else {

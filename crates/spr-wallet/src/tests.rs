@@ -53,7 +53,7 @@ use crate::{
     error::redact_api_keys,
     pending::{PendingState, PreparingGuard},
     prepare::{check_v1_size, merge_expiry},
-    Operation, Payment, PreparedTransaction, ReconcileTarget, RegistrationStatus,
+    DepositAmount, Operation, Payment, PreparedTransaction, ReconcileTarget, RegistrationStatus,
     TransactionOutcome, Wallet, WalletError,
 };
 
@@ -666,6 +666,11 @@ fn set_protocol_config(backend: &MockBackend, authority: Pubkey, permissionless_
     );
 }
 
+/// A deposit of one asset, SOL when `mint` is `None`.
+fn deposit_of(mint: Option<Pubkey>, amount: u64) -> Vec<DepositAmount> {
+    vec![DepositAmount::new(mint, amount)]
+}
+
 fn bytemuck_bytes<T>(value: &T) -> Vec<u8> {
     // SAFETY: ProtocolConfig is #[repr(C)] plain old data with no padding holes read beyond size.
     let ptr = (value as *const T).cast::<u8>();
@@ -896,7 +901,9 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
 
     // Zero deposit amount rejected.
     assert_eq!(
-        wallet.prepare_deposit(None, 0, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(None, 0), None, None, None)
+            .err(),
         Some(WalletError::AmountZero)
     );
 
@@ -913,7 +920,9 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
         },
     );
     assert_eq!(
-        wallet.prepare_deposit(Some(bogus_mint), 100, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(Some(bogus_mint), 100), None, None, None)
+            .err(),
         Some(WalletError::AssetNotSupported { mint: bogus_mint })
     );
 
@@ -923,36 +932,201 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
     register_spl_mint(&backend, new_mint, 3, false);
     set_protocol_config(&backend, Pubkey::new_unique(), false);
     assert_eq!(
-        wallet.prepare_deposit(Some(new_mint), 100, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(Some(new_mint), 100), None, None, None)
+            .err(),
         Some(WalletError::AssetNotSupported { mint: new_mint })
     );
 
     set_protocol_config(&backend, Pubkey::new_unique(), true);
     let pending = wallet
-        .prepare_deposit(Some(new_mint), 100, Some(9_000))
+        .prepare_deposit(deposit_of(Some(new_mint), 100), None, None, Some(9_000))
         .unwrap();
     assert_eq!(
         pending.operation(),
         &Operation::Deposit {
-            mint: new_mint,
-            amount: 100,
-            creates_spl_interface: true,
+            depositor: signer.pubkey(),
+            deposits: deposit_of(Some(new_mint), 100),
+            created_spl_interfaces: vec![new_mint],
         }
     );
     assert_eq!(pending.priority_fee_lamports(), 9_000);
 
     // Already registered SPL mint skips CreateSplInterface.
     let reg_deposit = wallet
-        .prepare_deposit(Some(token.asset), 250, None)
+        .prepare_deposit(deposit_of(Some(token.asset), 250), None, None, None)
         .unwrap();
     assert_eq!(
         reg_deposit.operation(),
         &Operation::Deposit {
-            mint: token.asset,
-            amount: 250,
-            creates_spl_interface: false,
+            depositor: signer.pubkey(),
+            deposits: deposit_of(Some(token.asset), 250),
+            created_spl_interfaces: Vec::new(),
         }
     );
+}
+
+#[test]
+fn deposit_takes_a_sponsor_another_depositor_and_several_assets() {
+    let signer = Keypair::new();
+    let depositor = Pubkey::new_unique();
+    let sponsor = Pubkey::new_unique();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let token = Mint::new(Pubkey::new_unique(), 2);
+    register_spl_mint(&backend, token.asset, token.asset_id, true);
+
+    // By default the owner deposits its own funds and pays the fee.
+    let own = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
+    assert_eq!(own.signers(), &[signer.pubkey()]);
+
+    // A sponsor pays the fee: it signs first, the owner beside it.
+    let sponsored = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, Some(sponsor), None)
+        .unwrap();
+    assert_eq!(sponsored.fee_payer(), sponsor);
+    assert_eq!(sponsored.signers(), &[sponsor, signer.pubkey()]);
+
+    // Another account's funds, SOL and a token in one deposit, into this
+    // wallet's private balance. The owner is no part of the transaction.
+    let deposits = vec![
+        DepositAmount::new(None, 700),
+        DepositAmount::new(Some(token.asset), 250),
+    ];
+    let pending = wallet
+        .prepare_deposit(deposits.clone(), Some(depositor), Some(sponsor), None)
+        .unwrap();
+    assert_eq!(
+        pending.operation(),
+        &Operation::Deposit {
+            depositor,
+            deposits: deposits.clone(),
+            created_spl_interfaces: Vec::new(),
+        }
+    );
+    assert_eq!(pending.signers(), &[sponsor, depositor]);
+    let keys = pending.message().static_account_keys();
+    assert!(!keys.contains(&signer.pubkey()));
+    let token_program = Pubkey::new_from_array(SPL_TOKEN_PROGRAM_ID);
+    let depositors_tokens =
+        pda::associated_token_address_with_program(&depositor, &token.asset, &token_program);
+    assert!(keys.contains(&depositors_tokens));
+
+    // With no fee payer named, the depositor pays.
+    let unsponsored = wallet
+        .prepare_deposit(deposits.clone(), Some(depositor), None, None)
+        .unwrap();
+    assert_eq!(unsponsored.signers(), &[depositor]);
+
+    // The same instructions with no message, and nothing kept of them.
+    let kept = wallet.state().pending.len();
+    let built = wallet
+        .deposit_instructions(deposits.clone(), Some(depositor))
+        .unwrap();
+    assert_eq!(wallet.state().pending.len(), kept);
+    assert_eq!(built.depositor, depositor);
+    assert_eq!(built.deposits, deposits);
+    assert!(built.created_spl_interfaces.is_empty());
+    let [deposit] = built.instructions.as_slice() else {
+        panic!("one instruction, got {}", built.instructions.len());
+    };
+    assert_eq!(deposit.program_id, PROGRAM_ID_PUBKEY);
+    let signers: Vec<Pubkey> = deposit
+        .accounts
+        .iter()
+        .filter(|meta| meta.is_signer)
+        .map(|meta| meta.pubkey)
+        .collect();
+    assert_eq!(signers, [depositor]);
+    let compiled = pending.message().instructions().last().unwrap();
+    let compiled_accounts: Vec<Pubkey> = compiled
+        .accounts
+        .iter()
+        .map(|&index| keys[usize::from(index)])
+        .collect();
+    let built_accounts: Vec<Pubkey> = deposit.accounts.iter().map(|meta| meta.pubkey).collect();
+    assert_eq!(compiled_accounts, built_accounts);
+
+    // A mint the pool has not registered: the depositor creates its
+    // interface, and it is the depositor the protocol's rule is asked about.
+    let new_mint = Pubkey::new_unique();
+    register_spl_mint(&backend, new_mint, 3, false);
+    set_protocol_config(&backend, depositor, false);
+    let creating = wallet
+        .deposit_instructions(deposit_of(Some(new_mint), 100), Some(depositor))
+        .unwrap();
+    assert_eq!(creating.created_spl_interfaces, [new_mint]);
+    assert_eq!(creating.instructions.len(), 2);
+    assert_eq!(
+        creating.instructions[0].accounts[0],
+        AccountMeta::new(depositor, true)
+    );
+    assert_eq!(
+        wallet
+            .deposit_instructions(deposit_of(Some(new_mint), 100), None)
+            .err(),
+        Some(WalletError::AssetNotSupported { mint: new_mint })
+    );
+
+    // What a deposit refuses: no entry, an empty one, an asset named twice
+    // (SOL by either name), and more assets than the pool takes at once.
+    assert!(matches!(
+        wallet.prepare_deposit(Vec::new(), None, None, None).err(),
+        Some(WalletError::Client { .. })
+    ));
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(None, 5),
+                    DepositAmount::new(Some(token.asset), 0)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::AmountZero)
+    );
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(None, 5),
+                    DepositAmount::new(Some(SOL_MINT), 6)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::DuplicateDepositAsset { mint: SOL_MINT })
+    );
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(Some(token.asset), 5),
+                    DepositAmount::new(Some(token.asset), 6)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::DuplicateDepositAsset { mint: token.asset })
+    );
+    let reads = backend.state().program_accounts_calls;
+    let six: Vec<DepositAmount> = (0..6)
+        .map(|_| DepositAmount::new(Some(Pubkey::new_unique()), 1))
+        .collect();
+    assert!(matches!(
+        wallet.prepare_deposit(six, None, None, None).err(),
+        Some(WalletError::Client { .. })
+    ));
+    assert_eq!(backend.state().program_accounts_calls, reads);
 }
 
 #[test]
@@ -2726,7 +2900,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
     let wallet = open_wallet(&signer, &backend);
 
     // Deposit before any scan queries the current output tree from the indexer.
-    let before_scan = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let before_scan = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(before_scan
         .message()
         .static_account_keys()
@@ -2734,7 +2910,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
 
     // After tree rollover, deposits immediately target the new output tree.
     backend.state().output_tree_id = Some(5);
-    let after_rollover = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let after_rollover = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(after_rollover
         .message()
         .static_account_keys()
@@ -2742,7 +2920,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
 
     // Without an advertised output tree, deposits fall back to tree 0.
     backend.state().output_tree_id = None;
-    let fallback = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let fallback = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(fallback
         .message()
         .static_account_keys()

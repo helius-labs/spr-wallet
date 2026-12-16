@@ -39,6 +39,20 @@ impl Payment {
     }
 }
 
+/// One asset of a deposit: `amount` of `mint` in base units, SOL when `mint`
+/// is `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepositAmount {
+    pub mint: Option<Pubkey>,
+    pub amount: u64,
+}
+
+impl DepositAmount {
+    pub fn new(mint: Option<Pubkey>, amount: u64) -> Self {
+        Self { mint, amount }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     Registration {
@@ -48,9 +62,12 @@ pub enum Operation {
         enabled: bool,
     },
     Deposit {
-        mint: Pubkey,
-        amount: u64,
-        creates_spl_interface: bool,
+        /// Whose public funds are deposited. It signs the transaction.
+        depositor: Pubkey,
+        /// One entry per asset, in the order asked for.
+        deposits: Vec<DepositAmount>,
+        /// The mints whose pool interface the depositor creates first.
+        created_spl_interfaces: Vec<Pubkey>,
     },
     Spend {
         mint: Pubkey,

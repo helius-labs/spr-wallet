@@ -53,7 +53,7 @@ use crate::{
     error::redact_api_keys,
     pending::{PendingState, PreparingGuard},
     prepare::{check_v1_size, merge_expiry},
-    Operation, Payment, PreparedTransaction, ReconcileTarget, RegistrationStatus,
+    Operation, Payment, PendingStatus, PreparedTransaction, ReconcileTarget, RegistrationStatus,
     TransactionOutcome, Wallet, WalletError,
 };
 
@@ -1856,14 +1856,10 @@ fn submitting_guard_transitions_to_submitted_on_panic() {
         },
         LAST_VALID_BLOCK_HEIGHT,
     );
-    wallet.state().pending.get_mut(&direct.id()).unwrap().state = PendingState::Submitting;
+    wallet.state().pending.get_mut(&direct.id()).unwrap().state =
+        PendingState::Submitting { signature: sig };
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _guard = crate::pending::SubmittingGuard::new(
-            &wallet,
-            direct.id(),
-            sig,
-            LAST_VALID_BLOCK_HEIGHT,
-        );
+        let _guard = crate::pending::SubmittingGuard::new(&wallet, direct.id(), sig);
         panic!("simulated unwind");
     }));
     assert!(unwound.is_err());
@@ -2866,4 +2862,502 @@ fn outgoing_recipients_by_signature_matches_single_signature_lookup() {
     let mut expected_two = vec![recipient_a.pubkey(), recipient_b.pubkey()];
     expected_two.sort();
     assert_eq!(by_sig[&sig2], expected_two);
+}
+
+#[test]
+fn pending_enumeration_and_journal_survive_process_restart() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let other = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    let nf_ext = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    let nf_sub = add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 3);
+    let nf_conf = add_deposit_utxo(&backend, &wallet, Mint::SOL, 3_000, 3, 4);
+
+    // 1) External (sponsored) spend: owner signs, sponsor has not signed yet.
+    let ext = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(signer.pubkey()),
+        vec![nf_ext],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 1_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let owner_ext_sig = signer.sign_message(&ext.message_bytes());
+    wallet
+        .signed_transaction(ext.id(), &[(signer.pubkey(), owner_ext_sig)])
+        .unwrap();
+
+    // 2) Submitted spend in Unknown state.
+    let sub = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf_sub],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 2_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sub_sig = signer.sign_message(&sub.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(sub.id(), &[sub_sig]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+
+    // 3) Confirmed spend awaiting indexing.
+    let conf = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf_conf],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 3_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let conf_sig = signer.sign_message(&conf.message_bytes());
+    assert_eq!(
+        wallet.submit(conf.id(), &[conf_sig]).unwrap(),
+        TransactionOutcome::PendingIndexing {
+            signature: conf_sig,
+            slot: SLOT,
+        }
+    );
+
+    // 4) Prepared (unsent) deposit appears in live enumeration, but is omitted from the durable journal.
+    let dep = wallet.prepare_deposit(None, 500, None).unwrap();
+
+    let listed = wallet.pending_transactions();
+    assert_eq!(listed.len(), 4);
+    assert_eq!(listed[0].id, ext.id());
+    assert_eq!(listed[0].status, PendingStatus::External);
+    assert_eq!(listed[0].reserved_nullifiers, vec![nf_ext]);
+    assert_eq!(listed[1].id, sub.id());
+    assert_eq!(
+        listed[1].status,
+        PendingStatus::Submitted { signature: sub_sig }
+    );
+    assert_eq!(listed[2].id, conf.id());
+    assert_eq!(
+        listed[2].status,
+        PendingStatus::Confirmed {
+            signature: conf_sig,
+            slot: SLOT,
+        }
+    );
+    assert_eq!(listed[3].id, dep.id());
+    assert_eq!(listed[3].status, PendingStatus::Prepared);
+
+    let journal = wallet.export_pending();
+    let ext_msg = ext.message_bytes();
+    drop(wallet);
+
+    // Another owner's wallet refuses the journal.
+    let other_wallet = open_wallet(&other, &backend);
+    assert_eq!(
+        other_wallet.restore_pending(&journal),
+        Err(WalletError::InvalidPendingJournal)
+    );
+    assert!(other_wallet.pending_transactions().is_empty());
+
+    // Simulate restart: open a fresh Wallet for the original owner and restore.
+    let restored_wallet = open_wallet(&signer, &backend);
+    assert_eq!(
+        restored_wallet.scan().unwrap().max_spendable(SOL_MINT, 1),
+        6_000
+    );
+
+    // Bad header, version, truncation, and trailing bytes fail without mutating state.
+    let mut bad_version = journal.clone();
+    bad_version[4] = 99;
+    assert_eq!(
+        restored_wallet.restore_pending(&bad_version),
+        Err(WalletError::InvalidPendingJournal)
+    );
+    let mut with_trailing = journal.clone();
+    with_trailing.push(0);
+    assert_eq!(
+        restored_wallet.restore_pending(&with_trailing),
+        Err(WalletError::InvalidPendingJournal)
+    );
+    assert_eq!(
+        restored_wallet.restore_pending(&journal[..journal.len() - 1]),
+        Err(WalletError::InvalidPendingJournal)
+    );
+    assert!(restored_wallet.pending_transactions().is_empty());
+
+    // Unsent Prepared deposit was omitted, so only the 3 post-prepare entries restore.
+    let restored_ids = restored_wallet.restore_pending(&journal).unwrap();
+    assert_eq!(restored_ids.len(), 3);
+    assert_eq!(
+        restored_wallet.scan().unwrap().max_spendable(SOL_MINT, 1),
+        0
+    );
+
+    // Re-importing the same journal fails cleanly (overlapping reservations/signatures).
+    assert_eq!(
+        restored_wallet.restore_pending(&journal),
+        Err(WalletError::InvalidPendingJournal)
+    );
+
+    // Restored External spend verifies the sponsor's signature and settles once indexed.
+    let sponsor_sig = sponsor.sign_message(&ext_msg);
+    backend
+        .state()
+        .history_statuses
+        .entry(sponsor_sig)
+        .or_default()
+        .push_back(Ok(Some(confirmed_status(SLOT, None))));
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sponsor_sig, indexed_response(SLOT, SLOT, sponsor_sig));
+    assert_eq!(
+        restored_wallet
+            .reconcile(ReconcileTarget::External {
+                id: restored_ids[0],
+                signature: sponsor_sig,
+            })
+            .unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sponsor_sig,
+            slot: SLOT,
+        }
+    );
+    assert!(!restored_wallet
+        .state()
+        .reserved_nullifiers()
+        .contains(&nf_ext));
+
+    // Restored Confirmed spend settles once the indexer catches up.
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(conf_sig, indexed_response(SLOT, SLOT, conf_sig));
+    assert_eq!(
+        restored_wallet.reconcile(restored_ids[2]).unwrap(),
+        TransactionOutcome::Indexed {
+            signature: conf_sig,
+            slot: SLOT,
+        }
+    );
+    assert!(!restored_wallet
+        .state()
+        .reserved_nullifiers()
+        .contains(&nf_conf));
+
+    // Only the Submitted spend remains.
+    let remaining = restored_wallet.pending_transactions();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, restored_ids[1]);
+}
+
+#[test]
+fn abandon_enforces_expiry_checks_chain_and_handles_external_and_submitted() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // 1) Prepared entry cannot be abandoned (must use cancel).
+    let dep = wallet.prepare_deposit(None, 500, None).unwrap();
+    assert!(matches!(
+        wallet.abandon(dep.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+    wallet.cancel(dep.id()).unwrap();
+
+    // 2) External spend whose sponsor disappeared.
+    let nf_ext = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    let ext = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(signer.pubkey()),
+        vec![nf_ext],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 1_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let owner_sig = signer.sign_message(&ext.message_bytes());
+    wallet
+        .signed_transaction(ext.id(), &[(signer.pubkey(), owner_sig)])
+        .unwrap();
+
+    // Refused before blockhash expiry.
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT;
+    assert_eq!(
+        wallet.abandon(ext.id()),
+        Err(WalletError::PendingNotExpired {
+            current_height: LAST_VALID_BLOCK_HEIGHT,
+            last_valid_block_height: LAST_VALID_BLOCK_HEIGHT,
+        })
+    );
+    assert!(wallet.state().reserved_nullifiers().contains(&nf_ext));
+
+    // Once expired and unspent on the caught-up indexer, releases reservation.
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT + 1;
+    assert_eq!(wallet.abandon(ext.id()).unwrap(), None);
+    assert!(!wallet.state().reserved_nullifiers().contains(&nf_ext));
+    assert_eq!(wallet.scan().unwrap().max_spendable(SOL_MINT, 1), 1_000);
+
+    // 3) External spend where the sponsor actually broadcast and landed silently.
+    let ext_landed = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(signer.pubkey()),
+        vec![nf_ext],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 1_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let owner_sig2 = signer.sign_message(&ext_landed.message_bytes());
+    wallet
+        .signed_transaction(ext_landed.id(), &[(signer.pubkey(), owner_sig2)])
+        .unwrap();
+    let silent_sig = Signature::from([44; 64]);
+    backend.state().nullifier_txs.push(TransactionEvents {
+        signature: silent_sig,
+        slot: SLOT,
+        events: vec![ShieldedTransaction {
+            tx_signature: silent_sig,
+            slot: SLOT,
+            event_index: Some(0),
+            tx_viewing_pk: None,
+            salt: None,
+            proofless: false,
+            ring_config: None,
+            ring_program_id: None,
+            nullifiers: vec![nf_ext],
+            output_slots: vec![],
+            messages: vec![],
+        }],
+    });
+    assert_eq!(
+        wallet.abandon(ext_landed.id()).unwrap(),
+        Some(TransactionOutcome::Indexed {
+            signature: silent_sig,
+            slot: SLOT,
+        })
+    );
+    assert!(wallet.pending_transactions().is_empty());
+
+    // 4) Submitted (Unknown) spend: refused on processed-only or RPC error, released once absent past expiry.
+    let nf_sub = add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 3);
+    let sub = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf_sub],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 2_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sub_sig = signer.sign_message(&sub.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(sub.id(), &[sub_sig]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+
+    // Processed-only status refuses abandonment even past last_valid_block_height.
+    backend
+        .state()
+        .history_statuses
+        .insert(sub_sig, VecDeque::from([Ok(Some(processed_status(SLOT)))]));
+    assert!(matches!(
+        wallet.abandon(sub.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+    assert!(wallet.state().reserved_nullifiers().contains(&nf_sub));
+
+    // RPC error propagates and keeps reservation intact.
+    backend
+        .state()
+        .history_statuses
+        .insert(sub_sig, VecDeque::from([Err("rpc unavailable".into())]));
+    assert!(matches!(
+        wallet.abandon(sub.id()),
+        Err(WalletError::Client { .. })
+    ));
+    assert!(wallet.state().reserved_nullifiers().contains(&nf_sub));
+
+    // Absent in RPC history before expiry -> PendingTransactionNotExpired.
+    backend.state().history_statuses.remove(&sub_sig);
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT;
+    assert_eq!(
+        wallet.abandon(sub.id()),
+        Err(WalletError::PendingNotExpired {
+            current_height: LAST_VALID_BLOCK_HEIGHT,
+            last_valid_block_height: LAST_VALID_BLOCK_HEIGHT,
+        })
+    );
+
+    // Absent in RPC history and unspent on indexer after expiry -> released (Ok(None)).
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT + 1;
+    assert_eq!(wallet.abandon(sub.id()).unwrap(), None);
+    assert!(!wallet.state().reserved_nullifiers().contains(&nf_sub));
+
+    // 5) Submitted spend that actually confirmed failed on chain -> released (Ok(None)).
+    let sub_fail = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf_sub],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 2_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let fail_sig = signer.sign_message(&sub_fail.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(sub_fail.id(), &[fail_sig]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+    backend.state().block_height = 1;
+    backend.state().history_statuses.insert(
+        fail_sig,
+        VecDeque::from([Ok(Some(confirmed_status(
+            SLOT,
+            Some(ChainError::AccountNotFound),
+        )))]),
+    );
+    assert_eq!(wallet.abandon(sub_fail.id()).unwrap(), None);
+    assert!(!wallet.state().reserved_nullifiers().contains(&nf_sub));
+
+    // 6) Submitted spend that confirmed on chain but isn't indexed yet -> PendingIndexing, reservation kept,
+    //    and subsequent abandon on Confirmed is refused.
+    let sub_conf = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf_sub],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 2_000,
+            }],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let conf_sig = signer.sign_message(&sub_conf.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    assert!(matches!(
+        wallet.submit(sub_conf.id(), &[conf_sig]).unwrap(),
+        TransactionOutcome::Unknown { .. }
+    ));
+    backend.state().history_statuses.insert(
+        conf_sig,
+        VecDeque::from([Ok(Some(confirmed_status(SLOT, None)))]),
+    );
+    assert_eq!(
+        wallet.abandon(sub_conf.id()).unwrap(),
+        Some(TransactionOutcome::PendingIndexing {
+            signature: conf_sig,
+            slot: SLOT,
+        })
+    );
+    assert!(wallet.state().reserved_nullifiers().contains(&nf_sub));
+    assert!(matches!(
+        wallet.abandon(sub_conf.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+}
+
+#[test]
+fn export_pending_snapshots_in_flight_submitting_as_submitted() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let nf = [0x99; 32];
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nf],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 500,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    wallet.state().pending.get_mut(&pending.id()).unwrap().state =
+        PendingState::Submitting { signature: sig };
+
+    // Exporting mid-broadcast captures the signature so restart recovery can reconcile it.
+    let journal = wallet.export_pending();
+    let reopened = open_wallet(&signer, &backend);
+    reopened.restore_pending(&journal).unwrap();
+    let restored = reopened.pending_transactions();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(
+        restored[0].status,
+        PendingStatus::Submitted { signature: sig }
+    );
+    assert_eq!(restored[0].reserved_nullifiers, vec![nf]);
+
+    // Abandon is refused while Submitting is actively in flight.
+    assert!(matches!(
+        wallet.abandon(pending.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
 }

@@ -33,6 +33,8 @@ abstract class PreparedTransaction implements RustOpaqueInterface {
 
   Operation get operation;
 
+  String get pendingId;
+
   BigInt get priorityFeeLamports;
 
   List<String> get signers;
@@ -40,9 +42,13 @@ abstract class PreparedTransaction implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Wallet>>
 abstract class Wallet implements RustOpaqueInterface {
+  Future<TransactionOutcome?> abandon({required String pendingId});
+
   Future<void> cancel({required PreparedTransaction pending});
 
   Future<WalletKeys> exportKeys();
+
+  Future<Uint8List> exportPending();
 
   static Future<Wallet> open({
     required WalletConfig config,
@@ -67,6 +73,8 @@ abstract class Wallet implements RustOpaqueInterface {
     keys: keys,
     transport: transport,
   );
+
+  Future<List<PendingTransaction>> pendingTransactions();
 
   Future<PreparedTransaction> prepareDeposit({
     String? mint,
@@ -106,6 +114,13 @@ abstract class Wallet implements RustOpaqueInterface {
     required String signature,
   });
 
+  Future<TransactionOutcome> reconcileExternalId({
+    required String pendingId,
+    required String signature,
+  });
+
+  Future<TransactionOutcome> reconcilePendingId({required String pendingId});
+
   Future<TransactionOutcome> reconcileSignature({
     required String signature,
     BigInt? lastValidBlockHeight,
@@ -113,6 +128,8 @@ abstract class Wallet implements RustOpaqueInterface {
   });
 
   Future<RegistrationStatus> registrationStatus();
+
+  Future<List<String>> restorePending({required List<int> journal});
 
   Future<ScanResult> scan();
 

@@ -55,6 +55,15 @@ pub enum WalletError {
     UnknownPendingTransaction,
     #[error("invalid pending transaction state: {0}")]
     InvalidPendingState(&'static str),
+    #[error("pending transaction journal is malformed, unsupported, or belongs to another owner")]
+    InvalidPendingJournal,
+    #[error(
+        "pending transaction has not expired (block height {current_height} <= {last_valid_block_height})"
+    )]
+    PendingNotExpired {
+        current_height: u64,
+        last_valid_block_height: u64,
+    },
     #[error("prover response is not a valid proof of the pinned key")]
     ProofMalformed,
     #[error("proof verification failed")]

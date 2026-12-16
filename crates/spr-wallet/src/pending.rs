@@ -4,10 +4,10 @@ use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
-use spr_client::{BlockingIndexer, BlockingRpc, ScanCheckpoint, UnsignedMessage};
+use spr_client::{BlockingIndexer, BlockingRpc, UnsignedMessage};
 use spr_keypair::PublicKey;
 
-use crate::{asset::AssetCache, error::WalletError, wallet::Wallet};
+use crate::{asset::AssetCache, checkpoint::ScanCheckpoint, error::WalletError, wallet::Wallet};
 
 /// Opaque wallet-local identifier for a pending transaction.
 ///

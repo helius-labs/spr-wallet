@@ -72,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => -1217179152;
+  int get rustContentHash => 1135797809;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -99,6 +99,10 @@ abstract class RustLibApi extends BaseApi {
     required PreparedTransaction that,
   });
 
+  String crateApiWalletPreparedTransactionPendingId({
+    required PreparedTransaction that,
+  });
+
   BigInt crateApiWalletPreparedTransactionPriorityFeeLamports({
     required PreparedTransaction that,
   });
@@ -107,12 +111,19 @@ abstract class RustLibApi extends BaseApi {
     required PreparedTransaction that,
   });
 
+  Future<TransactionOutcome?> crateApiWalletWalletAbandon({
+    required Wallet that,
+    required String pendingId,
+  });
+
   Future<void> crateApiWalletWalletCancel({
     required Wallet that,
     required PreparedTransaction pending,
   });
 
   Future<WalletKeys> crateApiWalletWalletExportKeys({required Wallet that});
+
+  Future<Uint8List> crateApiWalletWalletExportPending({required Wallet that});
 
   Future<Wallet> crateApiWalletWalletOpen({
     required WalletConfig config,
@@ -126,6 +137,10 @@ abstract class RustLibApi extends BaseApi {
     required String solanaPubkey,
     required WalletKeys keys,
     required FutureOr<TransportOutcome> Function(TransportRequest) transport,
+  });
+
+  Future<List<PendingTransaction>> crateApiWalletWalletPendingTransactions({
+    required Wallet that,
   });
 
   Future<PreparedTransaction> crateApiWalletWalletPrepareDeposit({
@@ -175,6 +190,17 @@ abstract class RustLibApi extends BaseApi {
     required String signature,
   });
 
+  Future<TransactionOutcome> crateApiWalletWalletReconcileExternalId({
+    required Wallet that,
+    required String pendingId,
+    required String signature,
+  });
+
+  Future<TransactionOutcome> crateApiWalletWalletReconcilePendingId({
+    required Wallet that,
+    required String pendingId,
+  });
+
   Future<TransactionOutcome> crateApiWalletWalletReconcileSignature({
     required Wallet that,
     required String signature,
@@ -184,6 +210,11 @@ abstract class RustLibApi extends BaseApi {
 
   Future<RegistrationStatus> crateApiWalletWalletRegistrationStatus({
     required Wallet that,
+  });
+
+  Future<List<String>> crateApiWalletWalletRestorePending({
+    required Wallet that,
+    required List<int> journal,
   });
 
   Future<ScanResult> crateApiWalletWalletScan({required Wallet that});
@@ -361,7 +392,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  BigInt crateApiWalletPreparedTransactionPriorityFeeLamports({
+  String crateApiWalletPreparedTransactionPendingId({
     required PreparedTransaction that,
   }) {
     return handler.executeSync(
@@ -373,6 +404,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiWalletPreparedTransactionPendingIdConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletPreparedTransactionPendingIdConstMeta =>
+      const TaskConstMeta(
+        debugName: "PreparedTransaction_pending_id",
+        argNames: ["that"],
+      );
+
+  @override
+  BigInt crateApiWalletPreparedTransactionPriorityFeeLamports({
+    required PreparedTransaction that,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedTransaction(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_64,
@@ -405,7 +467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
@@ -422,6 +484,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "PreparedTransaction_signers",
         argNames: ["that"],
+      );
+
+  @override
+  Future<TransactionOutcome?> crateApiWalletWalletAbandon({
+    required Wallet that,
+    required String pendingId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          sse_encode_String(pendingId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_transaction_outcome,
+          decodeErrorData: sse_decode_wallet_error,
+        ),
+        constMeta: kCrateApiWalletWalletAbandonConstMeta,
+        argValues: [that, pendingId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletAbandonConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_abandon",
+        argNames: ["that", "pendingId"],
       );
 
   @override
@@ -444,7 +544,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 9,
             port: port_,
           );
         },
@@ -477,7 +577,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 10,
             port: port_,
           );
         },
@@ -494,6 +594,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiWalletWalletExportKeysConstMeta =>
       const TaskConstMeta(debugName: "Wallet_export_keys", argNames: ["that"]);
+
+  @override
+  Future<Uint8List> crateApiWalletWalletExportPending({required Wallet that}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiWalletWalletExportPendingConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletExportPendingConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_export_pending",
+        argNames: ["that"],
+      );
 
   @override
   Future<Wallet> crateApiWalletWalletOpen({
@@ -516,7 +650,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 12,
             port: port_,
           );
         },
@@ -558,7 +692,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 13,
             port: port_,
           );
         },
@@ -578,6 +712,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "Wallet_open_with_keys",
         argNames: ["config", "solanaPubkey", "keys", "transport"],
+      );
+
+  @override
+  Future<List<PendingTransaction>> crateApiWalletWalletPendingTransactions({
+    required Wallet that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_pending_transaction,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiWalletWalletPendingTransactionsConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletPendingTransactionsConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_pending_transactions",
+        argNames: ["that"],
       );
 
   @override
@@ -601,7 +771,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 15,
             port: port_,
           );
         },
@@ -646,7 +816,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 16,
             port: port_,
           );
         },
@@ -693,7 +863,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 17,
             port: port_,
           );
         },
@@ -736,7 +906,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 18,
             port: port_,
           );
         },
@@ -781,7 +951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 19,
             port: port_,
           );
         },
@@ -829,7 +999,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 20,
             port: port_,
           );
         },
@@ -872,7 +1042,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 21,
             port: port_,
           );
         },
@@ -891,6 +1061,84 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "Wallet_reconcile_external",
         argNames: ["that", "pending", "signature"],
+      );
+
+  @override
+  Future<TransactionOutcome> crateApiWalletWalletReconcileExternalId({
+    required Wallet that,
+    required String pendingId,
+    required String signature,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          sse_encode_String(pendingId, serializer);
+          sse_encode_String(signature, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 22,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_transaction_outcome,
+          decodeErrorData: sse_decode_wallet_error,
+        ),
+        constMeta: kCrateApiWalletWalletReconcileExternalIdConstMeta,
+        argValues: [that, pendingId, signature],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletReconcileExternalIdConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_reconcile_external_id",
+        argNames: ["that", "pendingId", "signature"],
+      );
+
+  @override
+  Future<TransactionOutcome> crateApiWalletWalletReconcilePendingId({
+    required Wallet that,
+    required String pendingId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          sse_encode_String(pendingId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_transaction_outcome,
+          decodeErrorData: sse_decode_wallet_error,
+        ),
+        constMeta: kCrateApiWalletWalletReconcilePendingIdConstMeta,
+        argValues: [that, pendingId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletReconcilePendingIdConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_reconcile_pending_id",
+        argNames: ["that", "pendingId"],
       );
 
   @override
@@ -914,7 +1162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 24,
             port: port_,
           );
         },
@@ -955,7 +1203,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 25,
             port: port_,
           );
         },
@@ -977,6 +1225,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<String>> crateApiWalletWalletRestorePending({
+    required Wallet that,
+    required List<int> journal,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerWallet(
+            that,
+            serializer,
+          );
+          sse_encode_list_prim_u_8_loose(journal, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 26,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_wallet_error,
+        ),
+        constMeta: kCrateApiWalletWalletRestorePendingConstMeta,
+        argValues: [that, journal],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWalletWalletRestorePendingConstMeta =>
+      const TaskConstMeta(
+        debugName: "Wallet_restore_pending",
+        argNames: ["that", "journal"],
+      );
+
+  @override
   Future<ScanResult> crateApiWalletWalletScan({required Wallet that}) {
     return handler.executeNormal(
       NormalTask(
@@ -989,7 +1275,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1017,7 +1303,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1058,7 +1344,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1101,7 +1387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1133,7 +1419,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1163,7 +1449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1187,7 +1473,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1397,6 +1683,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TransactionOutcome dco_decode_box_autoadd_transaction_outcome(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_transaction_outcome(raw);
+  }
+
+  @protected
   TransportFailure dco_decode_box_autoadd_transport_failure(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_transport_failure(raw);
@@ -1472,6 +1764,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<Payment> dco_decode_list_payment(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_payment).toList();
+  }
+
+  @protected
+  List<PendingTransaction> dco_decode_list_pending_transaction(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_pending_transaction).toList();
   }
 
   @protected
@@ -1588,6 +1886,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TransactionOutcome? dco_decode_opt_box_autoadd_transaction_outcome(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_transaction_outcome(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_16(raw);
@@ -1622,6 +1928,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw Exception("unreachable");
     }
+  }
+
+  @protected
+  PendingStatus dco_decode_pending_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return PendingStatus_Prepared();
+      case 1:
+        return PendingStatus_External();
+      case 2:
+        return PendingStatus_Submitted(signature: dco_decode_String(raw[1]));
+      case 3:
+        return PendingStatus_Confirmed(
+          signature: dco_decode_String(raw[1]),
+          slot: dco_decode_u_64(raw[2]),
+        );
+      default:
+        throw Exception("unreachable");
+    }
+  }
+
+  @protected
+  PendingTransaction dco_decode_pending_transaction(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return PendingTransaction(
+      id: dco_decode_String(arr[0]),
+      operation: dco_decode_operation(arr[1]),
+      reservedNullifiers: dco_decode_list_list_prim_u_8_strict(arr[2]),
+      lastValidBlockHeight: dco_decode_u_64(arr[3]),
+      status: dco_decode_pending_status(arr[4]),
+    );
   }
 
   @protected
@@ -1947,16 +2288,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           reason: dco_decode_String(raw[1]),
         );
       case 22:
-        return WalletError_ProverPolicyMissing();
+        return WalletError_InvalidPendingJournal();
       case 23:
-        return WalletError_ProofMalformed();
+        return WalletError_PendingNotExpired(
+          currentHeight: dco_decode_u_64(raw[1]),
+          lastValidBlockHeight: dco_decode_u_64(raw[2]),
+        );
       case 24:
-        return WalletError_ProofInvalid();
+        return WalletError_ProverPolicyMissing();
       case 25:
-        return WalletError_TransactionTooLarge();
+        return WalletError_ProofMalformed();
       case 26:
-        return WalletError_WalletClosed();
+        return WalletError_ProofInvalid();
       case 27:
+        return WalletError_TransactionTooLarge();
+      case 28:
+        return WalletError_WalletClosed();
+      case 29:
         return WalletError_Client(reason: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -2141,6 +2489,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TransactionOutcome sse_decode_box_autoadd_transaction_outcome(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_transaction_outcome(deserializer));
+  }
+
+  @protected
   TransportFailure sse_decode_box_autoadd_transport_failure(
     SseDeserializer deserializer,
   ) {
@@ -2248,6 +2604,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <Payment>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_payment(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<PendingTransaction> sse_decode_list_pending_transaction(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <PendingTransaction>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_pending_transaction(deserializer));
     }
     return ans_;
   }
@@ -2434,6 +2804,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TransactionOutcome? sse_decode_opt_box_autoadd_transaction_outcome(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_transaction_outcome(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2483,6 +2866,52 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw UnimplementedError('');
     }
+  }
+
+  @protected
+  PendingStatus sse_decode_pending_status(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        return PendingStatus_Prepared();
+      case 1:
+        return PendingStatus_External();
+      case 2:
+        var var_signature = sse_decode_String(deserializer);
+        return PendingStatus_Submitted(signature: var_signature);
+      case 3:
+        var var_signature = sse_decode_String(deserializer);
+        var var_slot = sse_decode_u_64(deserializer);
+        return PendingStatus_Confirmed(
+          signature: var_signature,
+          slot: var_slot,
+        );
+      default:
+        throw UnimplementedError('');
+    }
+  }
+
+  @protected
+  PendingTransaction sse_decode_pending_transaction(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_operation = sse_decode_operation(deserializer);
+    var var_reservedNullifiers = sse_decode_list_list_prim_u_8_strict(
+      deserializer,
+    );
+    var var_lastValidBlockHeight = sse_decode_u_64(deserializer);
+    var var_status = sse_decode_pending_status(deserializer);
+    return PendingTransaction(
+      id: var_id,
+      operation: var_operation,
+      reservedNullifiers: var_reservedNullifiers,
+      lastValidBlockHeight: var_lastValidBlockHeight,
+      status: var_status,
+    );
   }
 
   @protected
@@ -2849,16 +3278,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_reason = sse_decode_String(deserializer);
         return WalletError_InvalidPendingState(reason: var_reason);
       case 22:
-        return WalletError_ProverPolicyMissing();
+        return WalletError_InvalidPendingJournal();
       case 23:
-        return WalletError_ProofMalformed();
+        var var_currentHeight = sse_decode_u_64(deserializer);
+        var var_lastValidBlockHeight = sse_decode_u_64(deserializer);
+        return WalletError_PendingNotExpired(
+          currentHeight: var_currentHeight,
+          lastValidBlockHeight: var_lastValidBlockHeight,
+        );
       case 24:
-        return WalletError_ProofInvalid();
+        return WalletError_ProverPolicyMissing();
       case 25:
-        return WalletError_TransactionTooLarge();
+        return WalletError_ProofMalformed();
       case 26:
-        return WalletError_WalletClosed();
+        return WalletError_ProofInvalid();
       case 27:
+        return WalletError_TransactionTooLarge();
+      case 28:
+        return WalletError_WalletClosed();
+      case 29:
         var var_reason = sse_decode_String(deserializer);
         return WalletError_Client(reason: var_reason);
       default:
@@ -3078,6 +3516,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_transaction_outcome(
+    TransactionOutcome self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_transaction_outcome(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_transport_failure(
     TransportFailure self,
     SseSerializer serializer,
@@ -3182,6 +3629,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_payment(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_pending_transaction(
+    List<PendingTransaction> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_pending_transaction(item, serializer);
     }
   }
 
@@ -3366,6 +3825,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_transaction_outcome(
+    TransactionOutcome? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_transaction_outcome(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -3408,6 +3880,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(recipient, serializer);
         sse_encode_u_64(amount, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_pending_status(PendingStatus self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case PendingStatus_Prepared():
+        sse_encode_i_32(0, serializer);
+      case PendingStatus_External():
+        sse_encode_i_32(1, serializer);
+      case PendingStatus_Submitted(signature: final signature):
+        sse_encode_i_32(2, serializer);
+        sse_encode_String(signature, serializer);
+      case PendingStatus_Confirmed(
+        signature: final signature,
+        slot: final slot,
+      ):
+        sse_encode_i_32(3, serializer);
+        sse_encode_String(signature, serializer);
+        sse_encode_u_64(slot, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_pending_transaction(
+    PendingTransaction self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_operation(self.operation, serializer);
+    sse_encode_list_list_prim_u_8_strict(self.reservedNullifiers, serializer);
+    sse_encode_u_64(self.lastValidBlockHeight, serializer);
+    sse_encode_pending_status(self.status, serializer);
   }
 
   @protected
@@ -3724,18 +4230,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case WalletError_InvalidPendingState(reason: final reason):
         sse_encode_i_32(21, serializer);
         sse_encode_String(reason, serializer);
-      case WalletError_ProverPolicyMissing():
+      case WalletError_InvalidPendingJournal():
         sse_encode_i_32(22, serializer);
-      case WalletError_ProofMalformed():
+      case WalletError_PendingNotExpired(
+        currentHeight: final currentHeight,
+        lastValidBlockHeight: final lastValidBlockHeight,
+      ):
         sse_encode_i_32(23, serializer);
-      case WalletError_ProofInvalid():
+        sse_encode_u_64(currentHeight, serializer);
+        sse_encode_u_64(lastValidBlockHeight, serializer);
+      case WalletError_ProverPolicyMissing():
         sse_encode_i_32(24, serializer);
-      case WalletError_TransactionTooLarge():
+      case WalletError_ProofMalformed():
         sse_encode_i_32(25, serializer);
-      case WalletError_WalletClosed():
+      case WalletError_ProofInvalid():
         sse_encode_i_32(26, serializer);
-      case WalletError_Client(reason: final reason):
+      case WalletError_TransactionTooLarge():
         sse_encode_i_32(27, serializer);
+      case WalletError_WalletClosed():
+        sse_encode_i_32(28, serializer);
+      case WalletError_Client(reason: final reason):
+        sse_encode_i_32(29, serializer);
         sse_encode_String(reason, serializer);
     }
   }
@@ -3795,6 +4310,9 @@ class PreparedTransactionImpl extends RustOpaque
   Operation get operation => RustLib.instance.api
       .crateApiWalletPreparedTransactionOperation(that: this);
 
+  String get pendingId => RustLib.instance.api
+      .crateApiWalletPreparedTransactionPendingId(that: this);
+
   BigInt get priorityFeeLamports => RustLib.instance.api
       .crateApiWalletPreparedTransactionPriorityFeeLamports(that: this);
 
@@ -3821,6 +4339,11 @@ class WalletImpl extends RustOpaque implements Wallet {
         RustLib.instance.api.rust_arc_decrement_strong_count_WalletPtr,
   );
 
+  Future<TransactionOutcome?> abandon({required String pendingId}) => RustLib
+      .instance
+      .api
+      .crateApiWalletWalletAbandon(that: this, pendingId: pendingId);
+
   Future<void> cancel({required PreparedTransaction pending}) => RustLib
       .instance
       .api
@@ -3828,6 +4351,12 @@ class WalletImpl extends RustOpaque implements Wallet {
 
   Future<WalletKeys> exportKeys() =>
       RustLib.instance.api.crateApiWalletWalletExportKeys(that: this);
+
+  Future<Uint8List> exportPending() =>
+      RustLib.instance.api.crateApiWalletWalletExportPending(that: this);
+
+  Future<List<PendingTransaction>> pendingTransactions() =>
+      RustLib.instance.api.crateApiWalletWalletPendingTransactions(that: this);
 
   Future<PreparedTransaction> prepareDeposit({
     String? mint,
@@ -3902,6 +4431,21 @@ class WalletImpl extends RustOpaque implements Wallet {
     signature: signature,
   );
 
+  Future<TransactionOutcome> reconcileExternalId({
+    required String pendingId,
+    required String signature,
+  }) => RustLib.instance.api.crateApiWalletWalletReconcileExternalId(
+    that: this,
+    pendingId: pendingId,
+    signature: signature,
+  );
+
+  Future<TransactionOutcome> reconcilePendingId({required String pendingId}) =>
+      RustLib.instance.api.crateApiWalletWalletReconcilePendingId(
+        that: this,
+        pendingId: pendingId,
+      );
+
   Future<TransactionOutcome> reconcileSignature({
     required String signature,
     BigInt? lastValidBlockHeight,
@@ -3915,6 +4459,11 @@ class WalletImpl extends RustOpaque implements Wallet {
 
   Future<RegistrationStatus> registrationStatus() =>
       RustLib.instance.api.crateApiWalletWalletRegistrationStatus(that: this);
+
+  Future<List<String>> restorePending({required List<int> journal}) => RustLib
+      .instance
+      .api
+      .crateApiWalletWalletRestorePending(that: this, journal: journal);
 
   Future<ScanResult> scan() =>
       RustLib.instance.api.crateApiWalletWalletScan(that: this);

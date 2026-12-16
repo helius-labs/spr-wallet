@@ -9,8 +9,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'types.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `mint_name`, `parse_opt_pubkey`, `parse_pubkey`, `parse_signature_bytes`, `parse_signature_str`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `mint_name`, `parse_opt_pubkey`, `parse_pending_id`, `parse_pubkey`, `parse_signature_bytes`, `parse_signature_str`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 class ActivityEntry {
   final ActivityKind kind;
@@ -90,6 +90,55 @@ sealed class Payment with _$Payment {
     required String recipient,
     required BigInt amount,
   }) = Payment_Public;
+}
+
+@freezed
+sealed class PendingStatus with _$PendingStatus {
+  const PendingStatus._();
+
+  const factory PendingStatus.prepared() = PendingStatus_Prepared;
+  const factory PendingStatus.external_() = PendingStatus_External;
+  const factory PendingStatus.submitted({required String signature}) =
+      PendingStatus_Submitted;
+  const factory PendingStatus.confirmed({
+    required String signature,
+    required BigInt slot,
+  }) = PendingStatus_Confirmed;
+}
+
+class PendingTransaction {
+  final String id;
+  final Operation operation;
+  final List<Uint8List> reservedNullifiers;
+  final BigInt lastValidBlockHeight;
+  final PendingStatus status;
+
+  const PendingTransaction({
+    required this.id,
+    required this.operation,
+    required this.reservedNullifiers,
+    required this.lastValidBlockHeight,
+    required this.status,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      operation.hashCode ^
+      reservedNullifiers.hashCode ^
+      lastValidBlockHeight.hashCode ^
+      status.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PendingTransaction &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          operation == other.operation &&
+          reservedNullifiers == other.reservedNullifiers &&
+          lastValidBlockHeight == other.lastValidBlockHeight &&
+          status == other.status;
 }
 
 enum ProverTeeNetwork { mainnet, devnet }

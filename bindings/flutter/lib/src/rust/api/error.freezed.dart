@@ -56,7 +56,7 @@ extension WalletErrorPatterns on WalletError {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WalletError_InsufficientPrivateBalance value)?  insufficientPrivateBalance,TResult Function( WalletError_MergeRequired value)?  mergeRequired,TResult Function( WalletError_TooManyInputTrees value)?  tooManyInputTrees,TResult Function( WalletError_AmountZero value)?  amountZero,TResult Function( WalletError_NoPayments value)?  noPayments,TResult Function( WalletError_NothingToMerge value)?  nothingToMerge,TResult Function( WalletError_MergingDisabled value)?  mergingDisabled,TResult Function( WalletError_IndexerBehind value)?  indexerBehind,TResult Function( WalletError_UtxosAlreadySpent value)?  utxosAlreadySpent,TResult Function( WalletError_UtxosReserved value)?  utxosReserved,TResult Function( WalletError_RecipientNotRegistered value)?  recipientNotRegistered,TResult Function( WalletError_RecipientKeysMismatch value)?  recipientKeysMismatch,TResult Function( WalletError_RegistrationConflict value)?  registrationConflict,TResult Function( WalletError_AssetNotSupported value)?  assetNotSupported,TResult Function( WalletError_InvalidPubkey value)?  invalidPubkey,TResult Function( WalletError_InvalidMaxSpendInputs value)?  invalidMaxSpendInputs,TResult Function( WalletError_InvalidDerivationSignature value)?  invalidDerivationSignature,TResult Function( WalletError_InvalidWalletKeys value)?  invalidWalletKeys,TResult Function( WalletError_SignatureInvalid value)?  signatureInvalid,TResult Function( WalletError_SignatureCountMismatch value)?  signatureCountMismatch,TResult Function( WalletError_UnknownPendingTransaction value)?  unknownPendingTransaction,TResult Function( WalletError_InvalidPendingState value)?  invalidPendingState,TResult Function( WalletError_ProverPolicyMissing value)?  proverPolicyMissing,TResult Function( WalletError_ProofMalformed value)?  proofMalformed,TResult Function( WalletError_ProofInvalid value)?  proofInvalid,TResult Function( WalletError_TransactionTooLarge value)?  transactionTooLarge,TResult Function( WalletError_WalletClosed value)?  walletClosed,TResult Function( WalletError_Client value)?  client,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WalletError_InsufficientPrivateBalance value)?  insufficientPrivateBalance,TResult Function( WalletError_MergeRequired value)?  mergeRequired,TResult Function( WalletError_TooManyInputTrees value)?  tooManyInputTrees,TResult Function( WalletError_AmountZero value)?  amountZero,TResult Function( WalletError_NoPayments value)?  noPayments,TResult Function( WalletError_NothingToMerge value)?  nothingToMerge,TResult Function( WalletError_MergingDisabled value)?  mergingDisabled,TResult Function( WalletError_IndexerBehind value)?  indexerBehind,TResult Function( WalletError_UtxosAlreadySpent value)?  utxosAlreadySpent,TResult Function( WalletError_UtxosReserved value)?  utxosReserved,TResult Function( WalletError_RecipientNotRegistered value)?  recipientNotRegistered,TResult Function( WalletError_RecipientKeysMismatch value)?  recipientKeysMismatch,TResult Function( WalletError_RegistrationConflict value)?  registrationConflict,TResult Function( WalletError_AssetNotSupported value)?  assetNotSupported,TResult Function( WalletError_InvalidPubkey value)?  invalidPubkey,TResult Function( WalletError_InvalidMaxSpendInputs value)?  invalidMaxSpendInputs,TResult Function( WalletError_InvalidDerivationSignature value)?  invalidDerivationSignature,TResult Function( WalletError_InvalidWalletKeys value)?  invalidWalletKeys,TResult Function( WalletError_SignatureInvalid value)?  signatureInvalid,TResult Function( WalletError_SignatureCountMismatch value)?  signatureCountMismatch,TResult Function( WalletError_UnknownPendingTransaction value)?  unknownPendingTransaction,TResult Function( WalletError_InvalidPendingState value)?  invalidPendingState,TResult Function( WalletError_InvalidPendingJournal value)?  invalidPendingJournal,TResult Function( WalletError_PendingNotExpired value)?  pendingNotExpired,TResult Function( WalletError_ProverPolicyMissing value)?  proverPolicyMissing,TResult Function( WalletError_ProofMalformed value)?  proofMalformed,TResult Function( WalletError_ProofInvalid value)?  proofInvalid,TResult Function( WalletError_TransactionTooLarge value)?  transactionTooLarge,TResult Function( WalletError_WalletClosed value)?  walletClosed,TResult Function( WalletError_Client value)?  client,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance() when insufficientPrivateBalance != null:
@@ -81,7 +81,9 @@ return invalidWalletKeys(_that);case WalletError_SignatureInvalid() when signatu
 return signatureInvalid(_that);case WalletError_SignatureCountMismatch() when signatureCountMismatch != null:
 return signatureCountMismatch(_that);case WalletError_UnknownPendingTransaction() when unknownPendingTransaction != null:
 return unknownPendingTransaction(_that);case WalletError_InvalidPendingState() when invalidPendingState != null:
-return invalidPendingState(_that);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
+return invalidPendingState(_that);case WalletError_InvalidPendingJournal() when invalidPendingJournal != null:
+return invalidPendingJournal(_that);case WalletError_PendingNotExpired() when pendingNotExpired != null:
+return pendingNotExpired(_that);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
 return proverPolicyMissing(_that);case WalletError_ProofMalformed() when proofMalformed != null:
 return proofMalformed(_that);case WalletError_ProofInvalid() when proofInvalid != null:
 return proofInvalid(_that);case WalletError_TransactionTooLarge() when transactionTooLarge != null:
@@ -105,7 +107,7 @@ return client(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WalletError_InsufficientPrivateBalance value)  insufficientPrivateBalance,required TResult Function( WalletError_MergeRequired value)  mergeRequired,required TResult Function( WalletError_TooManyInputTrees value)  tooManyInputTrees,required TResult Function( WalletError_AmountZero value)  amountZero,required TResult Function( WalletError_NoPayments value)  noPayments,required TResult Function( WalletError_NothingToMerge value)  nothingToMerge,required TResult Function( WalletError_MergingDisabled value)  mergingDisabled,required TResult Function( WalletError_IndexerBehind value)  indexerBehind,required TResult Function( WalletError_UtxosAlreadySpent value)  utxosAlreadySpent,required TResult Function( WalletError_UtxosReserved value)  utxosReserved,required TResult Function( WalletError_RecipientNotRegistered value)  recipientNotRegistered,required TResult Function( WalletError_RecipientKeysMismatch value)  recipientKeysMismatch,required TResult Function( WalletError_RegistrationConflict value)  registrationConflict,required TResult Function( WalletError_AssetNotSupported value)  assetNotSupported,required TResult Function( WalletError_InvalidPubkey value)  invalidPubkey,required TResult Function( WalletError_InvalidMaxSpendInputs value)  invalidMaxSpendInputs,required TResult Function( WalletError_InvalidDerivationSignature value)  invalidDerivationSignature,required TResult Function( WalletError_InvalidWalletKeys value)  invalidWalletKeys,required TResult Function( WalletError_SignatureInvalid value)  signatureInvalid,required TResult Function( WalletError_SignatureCountMismatch value)  signatureCountMismatch,required TResult Function( WalletError_UnknownPendingTransaction value)  unknownPendingTransaction,required TResult Function( WalletError_InvalidPendingState value)  invalidPendingState,required TResult Function( WalletError_ProverPolicyMissing value)  proverPolicyMissing,required TResult Function( WalletError_ProofMalformed value)  proofMalformed,required TResult Function( WalletError_ProofInvalid value)  proofInvalid,required TResult Function( WalletError_TransactionTooLarge value)  transactionTooLarge,required TResult Function( WalletError_WalletClosed value)  walletClosed,required TResult Function( WalletError_Client value)  client,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WalletError_InsufficientPrivateBalance value)  insufficientPrivateBalance,required TResult Function( WalletError_MergeRequired value)  mergeRequired,required TResult Function( WalletError_TooManyInputTrees value)  tooManyInputTrees,required TResult Function( WalletError_AmountZero value)  amountZero,required TResult Function( WalletError_NoPayments value)  noPayments,required TResult Function( WalletError_NothingToMerge value)  nothingToMerge,required TResult Function( WalletError_MergingDisabled value)  mergingDisabled,required TResult Function( WalletError_IndexerBehind value)  indexerBehind,required TResult Function( WalletError_UtxosAlreadySpent value)  utxosAlreadySpent,required TResult Function( WalletError_UtxosReserved value)  utxosReserved,required TResult Function( WalletError_RecipientNotRegistered value)  recipientNotRegistered,required TResult Function( WalletError_RecipientKeysMismatch value)  recipientKeysMismatch,required TResult Function( WalletError_RegistrationConflict value)  registrationConflict,required TResult Function( WalletError_AssetNotSupported value)  assetNotSupported,required TResult Function( WalletError_InvalidPubkey value)  invalidPubkey,required TResult Function( WalletError_InvalidMaxSpendInputs value)  invalidMaxSpendInputs,required TResult Function( WalletError_InvalidDerivationSignature value)  invalidDerivationSignature,required TResult Function( WalletError_InvalidWalletKeys value)  invalidWalletKeys,required TResult Function( WalletError_SignatureInvalid value)  signatureInvalid,required TResult Function( WalletError_SignatureCountMismatch value)  signatureCountMismatch,required TResult Function( WalletError_UnknownPendingTransaction value)  unknownPendingTransaction,required TResult Function( WalletError_InvalidPendingState value)  invalidPendingState,required TResult Function( WalletError_InvalidPendingJournal value)  invalidPendingJournal,required TResult Function( WalletError_PendingNotExpired value)  pendingNotExpired,required TResult Function( WalletError_ProverPolicyMissing value)  proverPolicyMissing,required TResult Function( WalletError_ProofMalformed value)  proofMalformed,required TResult Function( WalletError_ProofInvalid value)  proofInvalid,required TResult Function( WalletError_TransactionTooLarge value)  transactionTooLarge,required TResult Function( WalletError_WalletClosed value)  walletClosed,required TResult Function( WalletError_Client value)  client,}){
 final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance():
@@ -130,7 +132,9 @@ return invalidWalletKeys(_that);case WalletError_SignatureInvalid():
 return signatureInvalid(_that);case WalletError_SignatureCountMismatch():
 return signatureCountMismatch(_that);case WalletError_UnknownPendingTransaction():
 return unknownPendingTransaction(_that);case WalletError_InvalidPendingState():
-return invalidPendingState(_that);case WalletError_ProverPolicyMissing():
+return invalidPendingState(_that);case WalletError_InvalidPendingJournal():
+return invalidPendingJournal(_that);case WalletError_PendingNotExpired():
+return pendingNotExpired(_that);case WalletError_ProverPolicyMissing():
 return proverPolicyMissing(_that);case WalletError_ProofMalformed():
 return proofMalformed(_that);case WalletError_ProofInvalid():
 return proofInvalid(_that);case WalletError_TransactionTooLarge():
@@ -150,7 +154,7 @@ return client(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WalletError_InsufficientPrivateBalance value)?  insufficientPrivateBalance,TResult? Function( WalletError_MergeRequired value)?  mergeRequired,TResult? Function( WalletError_TooManyInputTrees value)?  tooManyInputTrees,TResult? Function( WalletError_AmountZero value)?  amountZero,TResult? Function( WalletError_NoPayments value)?  noPayments,TResult? Function( WalletError_NothingToMerge value)?  nothingToMerge,TResult? Function( WalletError_MergingDisabled value)?  mergingDisabled,TResult? Function( WalletError_IndexerBehind value)?  indexerBehind,TResult? Function( WalletError_UtxosAlreadySpent value)?  utxosAlreadySpent,TResult? Function( WalletError_UtxosReserved value)?  utxosReserved,TResult? Function( WalletError_RecipientNotRegistered value)?  recipientNotRegistered,TResult? Function( WalletError_RecipientKeysMismatch value)?  recipientKeysMismatch,TResult? Function( WalletError_RegistrationConflict value)?  registrationConflict,TResult? Function( WalletError_AssetNotSupported value)?  assetNotSupported,TResult? Function( WalletError_InvalidPubkey value)?  invalidPubkey,TResult? Function( WalletError_InvalidMaxSpendInputs value)?  invalidMaxSpendInputs,TResult? Function( WalletError_InvalidDerivationSignature value)?  invalidDerivationSignature,TResult? Function( WalletError_InvalidWalletKeys value)?  invalidWalletKeys,TResult? Function( WalletError_SignatureInvalid value)?  signatureInvalid,TResult? Function( WalletError_SignatureCountMismatch value)?  signatureCountMismatch,TResult? Function( WalletError_UnknownPendingTransaction value)?  unknownPendingTransaction,TResult? Function( WalletError_InvalidPendingState value)?  invalidPendingState,TResult? Function( WalletError_ProverPolicyMissing value)?  proverPolicyMissing,TResult? Function( WalletError_ProofMalformed value)?  proofMalformed,TResult? Function( WalletError_ProofInvalid value)?  proofInvalid,TResult? Function( WalletError_TransactionTooLarge value)?  transactionTooLarge,TResult? Function( WalletError_WalletClosed value)?  walletClosed,TResult? Function( WalletError_Client value)?  client,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WalletError_InsufficientPrivateBalance value)?  insufficientPrivateBalance,TResult? Function( WalletError_MergeRequired value)?  mergeRequired,TResult? Function( WalletError_TooManyInputTrees value)?  tooManyInputTrees,TResult? Function( WalletError_AmountZero value)?  amountZero,TResult? Function( WalletError_NoPayments value)?  noPayments,TResult? Function( WalletError_NothingToMerge value)?  nothingToMerge,TResult? Function( WalletError_MergingDisabled value)?  mergingDisabled,TResult? Function( WalletError_IndexerBehind value)?  indexerBehind,TResult? Function( WalletError_UtxosAlreadySpent value)?  utxosAlreadySpent,TResult? Function( WalletError_UtxosReserved value)?  utxosReserved,TResult? Function( WalletError_RecipientNotRegistered value)?  recipientNotRegistered,TResult? Function( WalletError_RecipientKeysMismatch value)?  recipientKeysMismatch,TResult? Function( WalletError_RegistrationConflict value)?  registrationConflict,TResult? Function( WalletError_AssetNotSupported value)?  assetNotSupported,TResult? Function( WalletError_InvalidPubkey value)?  invalidPubkey,TResult? Function( WalletError_InvalidMaxSpendInputs value)?  invalidMaxSpendInputs,TResult? Function( WalletError_InvalidDerivationSignature value)?  invalidDerivationSignature,TResult? Function( WalletError_InvalidWalletKeys value)?  invalidWalletKeys,TResult? Function( WalletError_SignatureInvalid value)?  signatureInvalid,TResult? Function( WalletError_SignatureCountMismatch value)?  signatureCountMismatch,TResult? Function( WalletError_UnknownPendingTransaction value)?  unknownPendingTransaction,TResult? Function( WalletError_InvalidPendingState value)?  invalidPendingState,TResult? Function( WalletError_InvalidPendingJournal value)?  invalidPendingJournal,TResult? Function( WalletError_PendingNotExpired value)?  pendingNotExpired,TResult? Function( WalletError_ProverPolicyMissing value)?  proverPolicyMissing,TResult? Function( WalletError_ProofMalformed value)?  proofMalformed,TResult? Function( WalletError_ProofInvalid value)?  proofInvalid,TResult? Function( WalletError_TransactionTooLarge value)?  transactionTooLarge,TResult? Function( WalletError_WalletClosed value)?  walletClosed,TResult? Function( WalletError_Client value)?  client,}){
 final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance() when insufficientPrivateBalance != null:
@@ -175,7 +179,9 @@ return invalidWalletKeys(_that);case WalletError_SignatureInvalid() when signatu
 return signatureInvalid(_that);case WalletError_SignatureCountMismatch() when signatureCountMismatch != null:
 return signatureCountMismatch(_that);case WalletError_UnknownPendingTransaction() when unknownPendingTransaction != null:
 return unknownPendingTransaction(_that);case WalletError_InvalidPendingState() when invalidPendingState != null:
-return invalidPendingState(_that);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
+return invalidPendingState(_that);case WalletError_InvalidPendingJournal() when invalidPendingJournal != null:
+return invalidPendingJournal(_that);case WalletError_PendingNotExpired() when pendingNotExpired != null:
+return pendingNotExpired(_that);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
 return proverPolicyMissing(_that);case WalletError_ProofMalformed() when proofMalformed != null:
 return proofMalformed(_that);case WalletError_ProofInvalid() when proofInvalid != null:
 return proofInvalid(_that);case WalletError_TransactionTooLarge() when transactionTooLarge != null:
@@ -198,7 +204,7 @@ return client(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt requested,  BigInt available)?  insufficientPrivateBalance,TResult Function( BigInt amount,  BigInt maxInputs)?  mergeRequired,TResult Function( BigInt trees,  BigInt maxTrees)?  tooManyInputTrees,TResult Function()?  amountZero,TResult Function()?  noPayments,TResult Function( String? mint)?  nothingToMerge,TResult Function()?  mergingDisabled,TResult Function( BigInt indexerSlot,  BigInt rpcSlot)?  indexerBehind,TResult Function()?  utxosAlreadySpent,TResult Function( BigInt amount)?  utxosReserved,TResult Function( String recipient)?  recipientNotRegistered,TResult Function( String recipient)?  recipientKeysMismatch,TResult Function( String owner)?  registrationConflict,TResult Function( String mint)?  assetNotSupported,TResult Function( String value)?  invalidPubkey,TResult Function( BigInt maxInputs,  BigInt limit)?  invalidMaxSpendInputs,TResult Function()?  invalidDerivationSignature,TResult Function()?  invalidWalletKeys,TResult Function()?  signatureInvalid,TResult Function( BigInt expected,  BigInt got)?  signatureCountMismatch,TResult Function()?  unknownPendingTransaction,TResult Function( String reason)?  invalidPendingState,TResult Function()?  proverPolicyMissing,TResult Function()?  proofMalformed,TResult Function()?  proofInvalid,TResult Function()?  transactionTooLarge,TResult Function()?  walletClosed,TResult Function( String reason)?  client,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt requested,  BigInt available)?  insufficientPrivateBalance,TResult Function( BigInt amount,  BigInt maxInputs)?  mergeRequired,TResult Function( BigInt trees,  BigInt maxTrees)?  tooManyInputTrees,TResult Function()?  amountZero,TResult Function()?  noPayments,TResult Function( String? mint)?  nothingToMerge,TResult Function()?  mergingDisabled,TResult Function( BigInt indexerSlot,  BigInt rpcSlot)?  indexerBehind,TResult Function()?  utxosAlreadySpent,TResult Function( BigInt amount)?  utxosReserved,TResult Function( String recipient)?  recipientNotRegistered,TResult Function( String recipient)?  recipientKeysMismatch,TResult Function( String owner)?  registrationConflict,TResult Function( String mint)?  assetNotSupported,TResult Function( String value)?  invalidPubkey,TResult Function( BigInt maxInputs,  BigInt limit)?  invalidMaxSpendInputs,TResult Function()?  invalidDerivationSignature,TResult Function()?  invalidWalletKeys,TResult Function()?  signatureInvalid,TResult Function( BigInt expected,  BigInt got)?  signatureCountMismatch,TResult Function()?  unknownPendingTransaction,TResult Function( String reason)?  invalidPendingState,TResult Function()?  invalidPendingJournal,TResult Function( BigInt currentHeight,  BigInt lastValidBlockHeight)?  pendingNotExpired,TResult Function()?  proverPolicyMissing,TResult Function()?  proofMalformed,TResult Function()?  proofInvalid,TResult Function()?  transactionTooLarge,TResult Function()?  walletClosed,TResult Function( String reason)?  client,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance() when insufficientPrivateBalance != null:
 return insufficientPrivateBalance(_that.requested,_that.available);case WalletError_MergeRequired() when mergeRequired != null:
@@ -222,7 +228,9 @@ return invalidWalletKeys();case WalletError_SignatureInvalid() when signatureInv
 return signatureInvalid();case WalletError_SignatureCountMismatch() when signatureCountMismatch != null:
 return signatureCountMismatch(_that.expected,_that.got);case WalletError_UnknownPendingTransaction() when unknownPendingTransaction != null:
 return unknownPendingTransaction();case WalletError_InvalidPendingState() when invalidPendingState != null:
-return invalidPendingState(_that.reason);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
+return invalidPendingState(_that.reason);case WalletError_InvalidPendingJournal() when invalidPendingJournal != null:
+return invalidPendingJournal();case WalletError_PendingNotExpired() when pendingNotExpired != null:
+return pendingNotExpired(_that.currentHeight,_that.lastValidBlockHeight);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
 return proverPolicyMissing();case WalletError_ProofMalformed() when proofMalformed != null:
 return proofMalformed();case WalletError_ProofInvalid() when proofInvalid != null:
 return proofInvalid();case WalletError_TransactionTooLarge() when transactionTooLarge != null:
@@ -246,7 +254,7 @@ return client(_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt requested,  BigInt available)  insufficientPrivateBalance,required TResult Function( BigInt amount,  BigInt maxInputs)  mergeRequired,required TResult Function( BigInt trees,  BigInt maxTrees)  tooManyInputTrees,required TResult Function()  amountZero,required TResult Function()  noPayments,required TResult Function( String? mint)  nothingToMerge,required TResult Function()  mergingDisabled,required TResult Function( BigInt indexerSlot,  BigInt rpcSlot)  indexerBehind,required TResult Function()  utxosAlreadySpent,required TResult Function( BigInt amount)  utxosReserved,required TResult Function( String recipient)  recipientNotRegistered,required TResult Function( String recipient)  recipientKeysMismatch,required TResult Function( String owner)  registrationConflict,required TResult Function( String mint)  assetNotSupported,required TResult Function( String value)  invalidPubkey,required TResult Function( BigInt maxInputs,  BigInt limit)  invalidMaxSpendInputs,required TResult Function()  invalidDerivationSignature,required TResult Function()  invalidWalletKeys,required TResult Function()  signatureInvalid,required TResult Function( BigInt expected,  BigInt got)  signatureCountMismatch,required TResult Function()  unknownPendingTransaction,required TResult Function( String reason)  invalidPendingState,required TResult Function()  proverPolicyMissing,required TResult Function()  proofMalformed,required TResult Function()  proofInvalid,required TResult Function()  transactionTooLarge,required TResult Function()  walletClosed,required TResult Function( String reason)  client,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt requested,  BigInt available)  insufficientPrivateBalance,required TResult Function( BigInt amount,  BigInt maxInputs)  mergeRequired,required TResult Function( BigInt trees,  BigInt maxTrees)  tooManyInputTrees,required TResult Function()  amountZero,required TResult Function()  noPayments,required TResult Function( String? mint)  nothingToMerge,required TResult Function()  mergingDisabled,required TResult Function( BigInt indexerSlot,  BigInt rpcSlot)  indexerBehind,required TResult Function()  utxosAlreadySpent,required TResult Function( BigInt amount)  utxosReserved,required TResult Function( String recipient)  recipientNotRegistered,required TResult Function( String recipient)  recipientKeysMismatch,required TResult Function( String owner)  registrationConflict,required TResult Function( String mint)  assetNotSupported,required TResult Function( String value)  invalidPubkey,required TResult Function( BigInt maxInputs,  BigInt limit)  invalidMaxSpendInputs,required TResult Function()  invalidDerivationSignature,required TResult Function()  invalidWalletKeys,required TResult Function()  signatureInvalid,required TResult Function( BigInt expected,  BigInt got)  signatureCountMismatch,required TResult Function()  unknownPendingTransaction,required TResult Function( String reason)  invalidPendingState,required TResult Function()  invalidPendingJournal,required TResult Function( BigInt currentHeight,  BigInt lastValidBlockHeight)  pendingNotExpired,required TResult Function()  proverPolicyMissing,required TResult Function()  proofMalformed,required TResult Function()  proofInvalid,required TResult Function()  transactionTooLarge,required TResult Function()  walletClosed,required TResult Function( String reason)  client,}) {final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance():
 return insufficientPrivateBalance(_that.requested,_that.available);case WalletError_MergeRequired():
@@ -270,7 +278,9 @@ return invalidWalletKeys();case WalletError_SignatureInvalid():
 return signatureInvalid();case WalletError_SignatureCountMismatch():
 return signatureCountMismatch(_that.expected,_that.got);case WalletError_UnknownPendingTransaction():
 return unknownPendingTransaction();case WalletError_InvalidPendingState():
-return invalidPendingState(_that.reason);case WalletError_ProverPolicyMissing():
+return invalidPendingState(_that.reason);case WalletError_InvalidPendingJournal():
+return invalidPendingJournal();case WalletError_PendingNotExpired():
+return pendingNotExpired(_that.currentHeight,_that.lastValidBlockHeight);case WalletError_ProverPolicyMissing():
 return proverPolicyMissing();case WalletError_ProofMalformed():
 return proofMalformed();case WalletError_ProofInvalid():
 return proofInvalid();case WalletError_TransactionTooLarge():
@@ -290,7 +300,7 @@ return client(_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt requested,  BigInt available)?  insufficientPrivateBalance,TResult? Function( BigInt amount,  BigInt maxInputs)?  mergeRequired,TResult? Function( BigInt trees,  BigInt maxTrees)?  tooManyInputTrees,TResult? Function()?  amountZero,TResult? Function()?  noPayments,TResult? Function( String? mint)?  nothingToMerge,TResult? Function()?  mergingDisabled,TResult? Function( BigInt indexerSlot,  BigInt rpcSlot)?  indexerBehind,TResult? Function()?  utxosAlreadySpent,TResult? Function( BigInt amount)?  utxosReserved,TResult? Function( String recipient)?  recipientNotRegistered,TResult? Function( String recipient)?  recipientKeysMismatch,TResult? Function( String owner)?  registrationConflict,TResult? Function( String mint)?  assetNotSupported,TResult? Function( String value)?  invalidPubkey,TResult? Function( BigInt maxInputs,  BigInt limit)?  invalidMaxSpendInputs,TResult? Function()?  invalidDerivationSignature,TResult? Function()?  invalidWalletKeys,TResult? Function()?  signatureInvalid,TResult? Function( BigInt expected,  BigInt got)?  signatureCountMismatch,TResult? Function()?  unknownPendingTransaction,TResult? Function( String reason)?  invalidPendingState,TResult? Function()?  proverPolicyMissing,TResult? Function()?  proofMalformed,TResult? Function()?  proofInvalid,TResult? Function()?  transactionTooLarge,TResult? Function()?  walletClosed,TResult? Function( String reason)?  client,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt requested,  BigInt available)?  insufficientPrivateBalance,TResult? Function( BigInt amount,  BigInt maxInputs)?  mergeRequired,TResult? Function( BigInt trees,  BigInt maxTrees)?  tooManyInputTrees,TResult? Function()?  amountZero,TResult? Function()?  noPayments,TResult? Function( String? mint)?  nothingToMerge,TResult? Function()?  mergingDisabled,TResult? Function( BigInt indexerSlot,  BigInt rpcSlot)?  indexerBehind,TResult? Function()?  utxosAlreadySpent,TResult? Function( BigInt amount)?  utxosReserved,TResult? Function( String recipient)?  recipientNotRegistered,TResult? Function( String recipient)?  recipientKeysMismatch,TResult? Function( String owner)?  registrationConflict,TResult? Function( String mint)?  assetNotSupported,TResult? Function( String value)?  invalidPubkey,TResult? Function( BigInt maxInputs,  BigInt limit)?  invalidMaxSpendInputs,TResult? Function()?  invalidDerivationSignature,TResult? Function()?  invalidWalletKeys,TResult? Function()?  signatureInvalid,TResult? Function( BigInt expected,  BigInt got)?  signatureCountMismatch,TResult? Function()?  unknownPendingTransaction,TResult? Function( String reason)?  invalidPendingState,TResult? Function()?  invalidPendingJournal,TResult? Function( BigInt currentHeight,  BigInt lastValidBlockHeight)?  pendingNotExpired,TResult? Function()?  proverPolicyMissing,TResult? Function()?  proofMalformed,TResult? Function()?  proofInvalid,TResult? Function()?  transactionTooLarge,TResult? Function()?  walletClosed,TResult? Function( String reason)?  client,}) {final _that = this;
 switch (_that) {
 case WalletError_InsufficientPrivateBalance() when insufficientPrivateBalance != null:
 return insufficientPrivateBalance(_that.requested,_that.available);case WalletError_MergeRequired() when mergeRequired != null:
@@ -314,7 +324,9 @@ return invalidWalletKeys();case WalletError_SignatureInvalid() when signatureInv
 return signatureInvalid();case WalletError_SignatureCountMismatch() when signatureCountMismatch != null:
 return signatureCountMismatch(_that.expected,_that.got);case WalletError_UnknownPendingTransaction() when unknownPendingTransaction != null:
 return unknownPendingTransaction();case WalletError_InvalidPendingState() when invalidPendingState != null:
-return invalidPendingState(_that.reason);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
+return invalidPendingState(_that.reason);case WalletError_InvalidPendingJournal() when invalidPendingJournal != null:
+return invalidPendingJournal();case WalletError_PendingNotExpired() when pendingNotExpired != null:
+return pendingNotExpired(_that.currentHeight,_that.lastValidBlockHeight);case WalletError_ProverPolicyMissing() when proverPolicyMissing != null:
 return proverPolicyMissing();case WalletError_ProofMalformed() when proofMalformed != null:
 return proofMalformed();case WalletError_ProofInvalid() when proofInvalid != null:
 return proofInvalid();case WalletError_TransactionTooLarge() when transactionTooLarge != null:
@@ -1542,6 +1554,108 @@ class _$WalletError_InvalidPendingStateCopyWithImpl<$Res>
   return _then(WalletError_InvalidPendingState(
 reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
 as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WalletError_InvalidPendingJournal extends WalletError {
+  const WalletError_InvalidPendingJournal(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is WalletError_InvalidPendingJournal);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'WalletError.invalidPendingJournal()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class WalletError_PendingNotExpired extends WalletError {
+  const WalletError_PendingNotExpired({required this.currentHeight, required this.lastValidBlockHeight}): super._();
+  
+
+ final  BigInt currentHeight;
+ final  BigInt lastValidBlockHeight;
+
+/// Create a copy of WalletError
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WalletError_PendingNotExpiredCopyWith<WalletError_PendingNotExpired> get copyWith => _$WalletError_PendingNotExpiredCopyWithImpl<WalletError_PendingNotExpired>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is WalletError_PendingNotExpired&&(identical(other.currentHeight, currentHeight) || other.currentHeight == currentHeight)&&(identical(other.lastValidBlockHeight, lastValidBlockHeight) || other.lastValidBlockHeight == lastValidBlockHeight));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,currentHeight,lastValidBlockHeight);
+}
+
+@override
+String toString() {
+    return 'WalletError.pendingNotExpired(currentHeight: $currentHeight, lastValidBlockHeight: $lastValidBlockHeight)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WalletError_PendingNotExpiredCopyWith<$Res> implements $WalletErrorCopyWith<$Res> {
+  factory $WalletError_PendingNotExpiredCopyWith(WalletError_PendingNotExpired value, $Res Function(WalletError_PendingNotExpired) _then) = _$WalletError_PendingNotExpiredCopyWithImpl;
+@useResult
+$Res call({
+ BigInt currentHeight, BigInt lastValidBlockHeight
+});
+
+
+
+
+}
+/// @nodoc
+class _$WalletError_PendingNotExpiredCopyWithImpl<$Res>
+    implements $WalletError_PendingNotExpiredCopyWith<$Res> {
+  _$WalletError_PendingNotExpiredCopyWithImpl(this._self, this._then);
+
+  final WalletError_PendingNotExpired _self;
+  final $Res Function(WalletError_PendingNotExpired) _then;
+
+/// Create a copy of WalletError
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? currentHeight = null,Object? lastValidBlockHeight = null,}) {
+  return _then(WalletError_PendingNotExpired(
+currentHeight: null == currentHeight ? _self.currentHeight : currentHeight // ignore: cast_nullable_to_non_nullable
+as BigInt,lastValidBlockHeight: null == lastValidBlockHeight ? _self.lastValidBlockHeight : lastValidBlockHeight // ignore: cast_nullable_to_non_nullable
+as BigInt,
   ));
 }
 

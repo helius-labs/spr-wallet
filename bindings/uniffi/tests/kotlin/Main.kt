@@ -32,6 +32,7 @@ import kotlinx.coroutines.runBlocking
  */
 class CannedTransport(private val fails: Boolean = false) : SprTransport {
     val methods: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    @Volatile var blockHeight: Long = 1L
 
     override suspend fun send(request: TransportRequest): TransportResponse {
         val call = String(request.body)
@@ -43,6 +44,7 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
+            method == "getBlockHeight" -> blockHeight.toString()
             // Any 32 bytes in base58.
             method == "getLatestBlockhash" ->
                 """{"context":{"slot":5},"value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":100}}"""
@@ -230,6 +232,31 @@ fun main() = runBlocking {
     } catch (failure: WalletException.InvalidWalletKeys) {
         check(true, "exported keys cannot open another owner's wallet, as WalletException")
     }
+
+    val sponsored = wallet.prepareRegistration(false, stranger, null)
+    if (sponsored == null) {
+        check(false, "sponsored registration prepared")
+        return@runBlocking
+    }
+    wallet.signedTransaction(
+        sponsored,
+        listOf(TransactionSignature(signer = account, signature = sign(keys, sponsored.message()))),
+    )
+    val journal = wallet.exportPending()
+    check(journal.isNotEmpty(), "pending journal exports active entries")
+    val restoredIds = reopened.restorePending(journal)
+    check(restoredIds.size == 2, "pending journal restores into reopened wallet")
+    try {
+        reopened.abandon(restoredIds[1])
+        check(false, "abandon refuses an unexpired external transaction")
+    } catch (failure: WalletException.PendingNotExpired) {
+        check(true, "abandon refuses an unexpired external transaction, as WalletException")
+    }
+    transport.blockHeight = 101L
+    check(
+        reopened.abandon(restoredIds[1]) == null,
+        "abandon releases an expired external transaction",
+    )
 
     wallet.discard()
     try {

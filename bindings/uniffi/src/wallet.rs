@@ -12,9 +12,9 @@ use crate::{
     error::WalletError,
     transport::{self, SprTransport},
     types::{
-        parse_opt_pubkey, parse_pubkey, parse_signature_bytes, parse_signature_str, Operation,
-        Payment, RegistrationStatus, ScanResult, TransactionOutcome, TransactionSignature,
-        WalletConfig, WalletKeys,
+        parse_opt_pubkey, parse_pending_id, parse_pubkey, parse_signature_bytes,
+        parse_signature_str, Operation, Payment, PendingTransaction, RegistrationStatus,
+        ScanResult, TransactionOutcome, TransactionSignature, WalletConfig, WalletKeys,
     },
     worker,
 };
@@ -31,6 +31,10 @@ impl PreparedTransaction {
 
 #[uniffi::export]
 impl PreparedTransaction {
+    pub fn pending_id(&self) -> String {
+        self.0.id().to_string()
+    }
+
     pub fn operation(&self) -> Operation {
         Operation::from(self.0.operation())
     }
@@ -407,5 +411,68 @@ impl SprWallet {
     pub async fn cancel(&self, pending: Arc<PreparedTransaction>) -> Result<(), WalletError> {
         self.call(move |wallet| Ok(wallet.cancel(pending.0.id())?))
             .await
+    }
+
+    pub async fn pending_transactions(&self) -> Result<Vec<PendingTransaction>, WalletError> {
+        self.call(|wallet| {
+            Ok(wallet
+                .pending_transactions()
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn export_pending(&self) -> Result<Vec<u8>, WalletError> {
+        self.call(|wallet| Ok(wallet.export_pending())).await
+    }
+
+    pub async fn restore_pending(&self, journal: Vec<u8>) -> Result<Vec<String>, WalletError> {
+        self.call(move |wallet| {
+            Ok(wallet
+                .restore_pending(&journal)?
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn reconcile_pending_id(
+        &self,
+        pending_id: String,
+    ) -> Result<TransactionOutcome, WalletError> {
+        self.call(move |wallet| {
+            let id = parse_pending_id(&pending_id)?;
+            Ok(wallet.reconcile(id)?.into())
+        })
+        .await
+    }
+
+    pub async fn reconcile_external_id(
+        &self,
+        pending_id: String,
+        signature: String,
+    ) -> Result<TransactionOutcome, WalletError> {
+        self.call(move |wallet| {
+            let id = parse_pending_id(&pending_id)?;
+            let signature = parse_signature_str(&signature)?;
+            Ok(wallet
+                .reconcile(ReconcileTarget::External { id, signature })?
+                .into())
+        })
+        .await
+    }
+
+    pub async fn abandon(
+        &self,
+        pending_id: String,
+    ) -> Result<Option<TransactionOutcome>, WalletError> {
+        self.call(move |wallet| {
+            let id = parse_pending_id(&pending_id)?;
+            Ok(wallet.abandon(id)?.map(Into::into))
+        })
+        .await
     }
 }

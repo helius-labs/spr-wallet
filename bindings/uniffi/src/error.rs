@@ -9,34 +9,75 @@ use crate::types::mint_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Error)]
 pub enum WalletError {
-    InsufficientPrivateBalance { requested: u64, available: u64 },
-    MergeRequired { amount: u64, max_inputs: u64 },
-    TooManyInputTrees { trees: u64, max_trees: u64 },
+    InsufficientPrivateBalance {
+        requested: u64,
+        available: u64,
+    },
+    MergeRequired {
+        amount: u64,
+        max_inputs: u64,
+    },
+    TooManyInputTrees {
+        trees: u64,
+        max_trees: u64,
+    },
     AmountZero,
     NoPayments,
-    NothingToMerge { mint: Option<String> },
+    NothingToMerge {
+        mint: Option<String>,
+    },
     MergingDisabled,
-    IndexerBehind { indexer_slot: u64, rpc_slot: u64 },
+    IndexerBehind {
+        indexer_slot: u64,
+        rpc_slot: u64,
+    },
     UtxosAlreadySpent,
-    UtxosReserved { amount: u64 },
-    RecipientNotRegistered { recipient: String },
-    RecipientKeysMismatch { recipient: String },
-    RegistrationConflict { owner: String },
-    AssetNotSupported { mint: String },
-    InvalidPubkey { value: String },
-    InvalidMaxSpendInputs { max_inputs: u64, limit: u64 },
+    UtxosReserved {
+        amount: u64,
+    },
+    RecipientNotRegistered {
+        recipient: String,
+    },
+    RecipientKeysMismatch {
+        recipient: String,
+    },
+    RegistrationConflict {
+        owner: String,
+    },
+    AssetNotSupported {
+        mint: String,
+    },
+    InvalidPubkey {
+        value: String,
+    },
+    InvalidMaxSpendInputs {
+        max_inputs: u64,
+        limit: u64,
+    },
     InvalidDerivationSignature,
     InvalidWalletKeys,
     SignatureInvalid,
-    SignatureCountMismatch { expected: u64, got: u64 },
+    SignatureCountMismatch {
+        expected: u64,
+        got: u64,
+    },
     UnknownPendingTransaction,
-    InvalidPendingState { reason: String },
+    InvalidPendingState {
+        reason: String,
+    },
+    InvalidPendingJournal,
+    PendingNotExpired {
+        current_height: u64,
+        last_valid_block_height: u64,
+    },
     ProverPolicyMissing,
     ProofMalformed,
     ProofInvalid,
     TransactionTooLarge,
     WalletClosed,
-    Client { reason: String },
+    Client {
+        reason: String,
+    },
 }
 
 impl fmt::Display for WalletError {
@@ -107,6 +148,14 @@ impl From<spr_wallet::WalletError> for WalletError {
             Core::UnknownPendingTransaction => Self::UnknownPendingTransaction,
             Core::InvalidPendingState(reason) => Self::InvalidPendingState {
                 reason: reason.to_string(),
+            },
+            Core::InvalidPendingJournal => Self::InvalidPendingJournal,
+            Core::PendingNotExpired {
+                current_height,
+                last_valid_block_height,
+            } => Self::PendingNotExpired {
+                current_height,
+                last_valid_block_height,
             },
             Core::ProofMalformed => Self::ProofMalformed,
             Core::ProofInvalid => Self::ProofInvalid,

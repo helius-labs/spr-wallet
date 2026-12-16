@@ -20,7 +20,8 @@ mod tests;
 pub use error::WalletError;
 pub use keys::{derivation_message, WalletKeys};
 pub use pending::{
-    Operation, Payment, PendingId, PreparedTransaction, ReconcileTarget, TransactionOutcome,
+    Operation, Payment, PendingId, PendingStatus, PendingTransaction, PreparedTransaction,
+    ReconcileTarget, TransactionOutcome,
 };
 pub use prepare::RegistrationStatus;
 pub use scan::{Balance, ScanResult};

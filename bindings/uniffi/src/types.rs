@@ -104,7 +104,7 @@ pub struct ScanResult {
 ///
 /// `bytes` name the account's transactions, which is what its viewing key
 /// reveals: store them as a secret. They hold no key.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScanCheckpoint {
     /// The slot the kept history is complete and final through.
     pub through: u64,
@@ -112,6 +112,17 @@ pub struct ScanCheckpoint {
     /// copy is worth writing again when this does.
     pub transactions: u64,
     pub bytes: Vec<u8>,
+}
+
+/// Without the bytes: a log is no place for them.
+impl fmt::Debug for ScanCheckpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScanCheckpoint")
+            .field("through", &self.through)
+            .field("transactions", &self.transactions)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
 }
 
 impl From<spr_wallet::ExportedCheckpoint> for ScanCheckpoint {

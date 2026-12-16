@@ -76,7 +76,7 @@ struct CachedFinalized {
 ///
 /// `bytes` name the account's transactions, which is what its viewing key
 /// reveals: store them as a secret. They hold no key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExportedCheckpoint {
     /// The slot the kept history is complete and final through.
     pub through: u64,
@@ -86,10 +86,23 @@ pub struct ExportedCheckpoint {
     pub bytes: Vec<u8>,
 }
 
+/// Without the bytes: they name the account's transactions, and a log is no
+/// place for them.
+impl std::fmt::Debug for ExportedCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportedCheckpoint")
+            .field("through", &self.through)
+            .field("transactions", &self.transactions)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
 const EXPORT_MAGIC: [u8; 4] = *b"SPRC";
 const EXPORT_VERSION: u8 = 1;
-/// Room for a long history: the default limit of 4 MiB a collection would
-/// refuse a checkpoint of some fourteen thousand transactions.
+/// Room for a long history. The limit bounds what one collection may ask for
+/// before its elements are read, and the default of 4 MiB is met by the list
+/// of transactions itself at some fifteen thousand of them.
 const EXPORT_PREALLOCATION_LIMIT: usize = 64 << 20;
 const MAX_EXPORT_BYTES: usize = 256 << 20;
 
@@ -1307,6 +1320,31 @@ mod tests {
         // An empty checkpoint is one too.
         let empty = ScanCheckpoint::default();
         assert_eq!(ScanCheckpoint::import(&empty.export()), Some(empty));
+
+        assert_eq!(
+            format!(
+                "{:?}",
+                ExportedCheckpoint {
+                    through: 41,
+                    transactions: 2,
+                    bytes: bytes.clone(),
+                }
+            ),
+            format!(
+                "ExportedCheckpoint {{ through: 41, transactions: 2, bytes: <{} bytes> }}",
+                bytes.len()
+            )
+        );
+
+        // A history longer than the default limit on one collection reads
+        // back too. That limit alone would refuse it.
+        let long = ScanCheckpoint {
+            transactions: (0..20_000).map(|slot| transaction(slot, false)).collect(),
+            ..checkpoint.clone()
+        };
+        let long_bytes = long.export();
+        assert!(wincode::deserialize::<ExportV1>(&long_bytes[5..]).is_err());
+        assert_eq!(ScanCheckpoint::import(&long_bytes), Some(long));
 
         // A viewing key that is no key is not taken.
         let at = bytes

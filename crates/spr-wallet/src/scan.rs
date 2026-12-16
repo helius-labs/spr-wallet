@@ -139,7 +139,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     /// The checkpoint the last scan left, or `None` before a scan has left
     /// one: the first scan, or an RPC that reports no finalized slot.
     pub fn export_checkpoint(&self) -> Option<ExportedCheckpoint> {
-        let checkpoint = self.state().scan_checkpoint.clone()?;
+        // Encoded where it is kept: a copy would take the decryptions cached
+        // beside it too, which the bytes leave out.
+        let state = self.state();
+        let checkpoint = state.scan_checkpoint.as_ref()?;
         Some(ExportedCheckpoint {
             through: checkpoint.through,
             transactions: checkpoint.transaction_count(),

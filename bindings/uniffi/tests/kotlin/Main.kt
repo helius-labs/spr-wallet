@@ -205,6 +205,24 @@ fun main() = runBlocking {
         check(failure.recipient == stranger, "an unregistered recipient is refused before anything is proved")
     }
 
+    // A shielded address is paid as given, without the registry: the spend
+    // gets as far as this wallet's own balance, which is empty.
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(wallet.shieldedAddress(), 1uL)), null, null, null)
+        check(false, "an empty wallet pays nobody")
+    } catch (failure: WalletException.InsufficientPrivateBalance) {
+        check(
+            failure.requested == 1uL && failure.available == 0uL,
+            "a shielded address is a recipient the registry is not asked about",
+        )
+    }
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(stranger, 1uL)), null, null, null)
+        check(false, "a Solana address is not a shielded address")
+    } catch (failure: WalletException.InvalidShieldedAddress) {
+        check(failure.value == stranger, "a malformed shielded address is refused, with the address")
+    }
+
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
     try {
         offline.scan()

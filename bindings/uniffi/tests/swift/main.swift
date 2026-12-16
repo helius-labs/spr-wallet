@@ -211,6 +211,31 @@ do {
     check(recipient == stranger, "an unregistered recipient is refused before anything is proved")
 }
 
+// A shielded address is paid as given, without the registry: the spend gets
+// as far as this wallet's own balance, which is empty.
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: wallet.shieldedAddress(), amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "an empty wallet pays nobody")
+} catch WalletError.InsufficientPrivateBalance(let requested, let available) {
+    check(requested == 1 && available == 0, "a shielded address is a recipient the registry is not asked about")
+}
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: stranger, amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "a Solana address is not a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is refused, with the address")
+}
+
 let saved = try await wallet.exportKeys()
 check(saved.owner == account, "exported keys record their owner")
 let reopened = try await SprWallet.openWithKeys(

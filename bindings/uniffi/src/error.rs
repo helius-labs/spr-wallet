@@ -24,6 +24,7 @@ pub enum WalletError {
     RegistrationConflict { owner: String },
     AssetNotSupported { mint: String },
     InvalidPubkey { value: String },
+    InvalidShieldedAddress { value: String },
     InvalidMaxSpendInputs { max_inputs: u64, limit: u64 },
     InvalidDerivationSignature,
     InvalidWalletKeys,

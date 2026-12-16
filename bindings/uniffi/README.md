@@ -59,6 +59,9 @@ With an external `feePayer`, sign the owner's slot and export wire bytes with
 `wallet.signedTransaction(pending:signatures:)`, let the sponsor co-sign and broadcast,
 then settle via `wallet.reconcileExternal(pending:signature:)`.
 
+- **A shielded address is a recipient too**: `.shielded(recipient:amount:)` pays an
+  address in the form `shieldedAddress()` returns, as given. The user registry is not
+  asked, so its account needs no registration.
 - **A prepared spend or merge reserves its UTXOs** until it settles on-chain (and is
   indexed) or is explicitly cancelled with `wallet.cancel(pending:)`.
 - **Outcomes distinguish confirmed vs indexed**: `submit` and `reconcile*` return

@@ -235,7 +235,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
         let private_outputs = payments
             .iter()
-            .filter(|p| matches!(p, Payment::Private { .. }))
+            .filter(|p| matches!(p, Payment::Private { .. } | Payment::Shielded { .. }))
             .count();
         let (cap_with_change, cap_exact) = spend_input_caps(self.max_spend_inputs, private_outputs);
         let (inputs, guard) = self.scan_and_reserve(|utxos, reserved| {
@@ -252,14 +252,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let mut tx = ConfidentialTransaction::new(inputs, payer)?;
         let mut settlements = Vec::new();
         for payment in &payments {
-            match *payment {
-                Payment::Private { recipient, amount } => {
-                    let address = &recipients[&recipient];
-                    match asset.token_program {
-                        None => tx.transfer_sol(address, amount)?,
-                        Some(_) => tx.transfer(address, asset.mint, amount)?,
-                    };
-                }
+            let (address, amount) = match *payment {
+                Payment::Private { recipient, amount } => (recipients[&recipient], amount),
+                Payment::Shielded { recipient, amount } => (recipient, amount),
                 Payment::Public { recipient, amount } => {
                     settlements.push(tx.withdraw_to(
                         asset.mint,
@@ -267,8 +262,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                         recipient,
                         asset.token_program,
                     )?);
+                    continue;
                 }
-            }
+            };
+            match asset.token_program {
+                None => tx.transfer_sol(&address, amount)?,
+                Some(_) => tx.transfer(&address, asset.mint, amount)?,
+            };
         }
         let setup: Vec<_> = match asset.token_program {
             Some(token_program) => created

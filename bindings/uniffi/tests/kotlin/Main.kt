@@ -216,11 +216,20 @@ fun main() = runBlocking {
         )
     }
 
-    val reopened = SprWallet.openWithKeys(config, account, wallet.exportKeys(), transport)
+    val saved = wallet.exportKeys()
+    check(saved.owner == account, "exported keys record their owner")
+    val reopened = SprWallet.openWithKeys(config, account, saved, transport)
     check(
         wallet.shieldedAddress() == reopened.shieldedAddress(),
         "the exported keys open the same wallet",
     )
+
+    try {
+        SprWallet.openWithKeys(config, stranger, saved, transport)
+        check(false, "exported keys cannot open another owner's wallet")
+    } catch (failure: WalletException.InvalidWalletKeys) {
+        check(true, "exported keys cannot open another owner's wallet, as WalletException")
+    }
 
     wallet.discard()
     try {

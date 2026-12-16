@@ -2,7 +2,12 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'http_transport.dart';
-import 'rust/api/error.dart' show WalletError;
+import 'rust/api/error.dart'
+    show
+        WalletError,
+        WalletError_SignatureCountMismatch,
+        WalletError_SignatureInvalid,
+        WalletError_WalletClosed;
 import 'rust/api/transport.dart' as native;
 import 'rust/api/types.dart' as native;
 import 'rust/api/wallet.dart' as native;
@@ -85,6 +90,7 @@ class SprWallet {
     bool allowInsecureHttp = false,
     WalletBackend backend = const _NativeBackend(),
   }) async {
+    _validateConfig(config);
     if (transport == null) _refusePlaintext(config, allowInsecureHttp);
     final message = await backend.derivationMessage(signer.publicKey);
     final signature = await signer.signMessage(message);
@@ -107,6 +113,7 @@ class SprWallet {
     bool allowInsecureHttp = false,
     WalletBackend backend = const _NativeBackend(),
   }) async {
+    _validateConfig(config);
     if (signer != null && signer.publicKey != solanaPublicKey) {
       throw ArgumentError.value(
         signer.publicKey,
@@ -166,29 +173,31 @@ class SprWallet {
     bool enableMerging = false,
     String? feePayer,
     BigInt? priorityFeeLamports,
-  }) => _call(
-    () => _prepare(
+  }) => _call(() {
+    _requireOptionalU64(priorityFeeLamports, 'priorityFeeLamports');
+    return _prepare(
       _wallet.prepareRegistration(
         enableMerging: enableMerging,
         feePayer: feePayer,
         priorityFeeLamports: priorityFeeLamports,
       ),
-    ),
-  );
+    );
+  });
 
   /// Prepare an unsigned transaction toggling UTXO merging, or `null` when
   /// already in the requested state.
   Future<PreparedTransaction?> prepareMerging(
     bool enabled, {
     BigInt? priorityFeeLamports,
-  }) => _call(
-    () => _prepare(
+  }) => _call(() {
+    _requireOptionalU64(priorityFeeLamports, 'priorityFeeLamports');
+    return _prepare(
       _wallet.prepareMerging(
         enabled: enabled,
         priorityFeeLamports: priorityFeeLamports,
       ),
-    ),
-  );
+    );
+  });
 
   /// Prepare an unsigned deposit transaction moving public funds into the
   /// shielded pool.
@@ -196,15 +205,17 @@ class SprWallet {
     BigInt amount, {
     String? mint,
     BigInt? priorityFeeLamports,
-  }) => _call(
-    () => _prepare(
+  }) => _call(() {
+    _requireU64(amount, 'amount');
+    _requireOptionalU64(priorityFeeLamports, 'priorityFeeLamports');
+    return _prepare(
       _wallet.prepareDeposit(
         mint: mint,
         amount: amount,
         priorityFeeLamports: priorityFeeLamports,
       ),
-    ),
-  );
+    );
+  });
 
   /// Prepare an unsigned shielded spend transaction and reserve its inputs.
   Future<PreparedTransaction> prepareSpend({
@@ -212,16 +223,20 @@ class SprWallet {
     String? mint,
     String? feePayer,
     BigInt? priorityFeeLamports,
-  }) => _call(
-    () => _prepare(
+  }) => _call(() {
+    for (var i = 0; i < payments.length; i++) {
+      _requireU64(payments[i].amount, 'payments[$i].amount');
+    }
+    _requireOptionalU64(priorityFeeLamports, 'priorityFeeLamports');
+    return _prepare(
       _wallet.prepareSpend(
         payments: payments,
         mint: mint,
         feePayer: feePayer,
         priorityFeeLamports: priorityFeeLamports,
       ),
-    ),
-  );
+    );
+  });
 
   /// Prepare an unsigned merge consolidating the smallest plain UTXOs of
   /// [mint] (SOL when `null`) on one tree.
@@ -230,16 +245,18 @@ class SprWallet {
     int? maxInputs,
     String? feePayer,
     BigInt? priorityFeeLamports,
-  }) => _call(
-    () => _prepare(
+  }) => _call(() {
+    _requireOptionalU32(maxInputs, 'maxInputs');
+    _requireOptionalU64(priorityFeeLamports, 'priorityFeeLamports');
+    return _prepare(
       _wallet.prepareMerge(
         mint: mint,
         maxInputs: maxInputs,
         feePayer: feePayer,
         priorityFeeLamports: priorityFeeLamports,
       ),
-    ),
-  );
+    );
+  });
 
   /// Attach [signatures] (in [PreparedTransaction.signers] order), send the
   /// transaction, and wait for confirmation and indexing.
@@ -284,13 +301,14 @@ class SprWallet {
     String signature, {
     BigInt? lastValidBlockHeight,
     bool needsIndexing = true,
-  }) => _call(
-    () => _wallet.reconcileSignature(
+  }) => _call(() {
+    _requireOptionalU64(lastValidBlockHeight, 'lastValidBlockHeight');
+    return _wallet.reconcileSignature(
       signature: signature,
       lastValidBlockHeight: lastValidBlockHeight,
       needsIndexing: needsIndexing,
-    ),
-  );
+    );
+  });
 
   /// Cancel an unsubmitted prepared transaction and release its reserved UTXOs.
   Future<void> cancel(PreparedTransaction transaction) =>
@@ -404,10 +422,27 @@ class SprWallet {
         transaction: transaction,
       );
     } catch (_) {
-      if (!isClosed) await _wallet.cancel(pending: transaction);
+      await _cancelIfOpen(transaction);
       rethrow;
     }
-    return submit(transaction, [signature]);
+    try {
+      return await submit(transaction, [signature]);
+    } on WalletError_SignatureInvalid {
+      await _cancelIfOpen(transaction);
+      rethrow;
+    } on WalletError_SignatureCountMismatch {
+      await _cancelIfOpen(transaction);
+      rethrow;
+    }
+  }
+
+  Future<void> _cancelIfOpen(PreparedTransaction transaction) async {
+    if (isClosed) return;
+    try {
+      await cancel(transaction);
+    } on WalletError_WalletClosed {
+      // Wallet closed concurrently; native handle will be disposed.
+    }
   }
 
   void _ensureOpen() {
@@ -433,14 +468,53 @@ class SprWallet {
   }
 }
 
+final _maxU64 = (BigInt.one << 64) - BigInt.one;
+const _maxU32 = 0xffffffff;
+const _maxU16 = 0xffff;
+
+void _requireU64(BigInt value, String name) {
+  if (value.isNegative || value > _maxU64) {
+    throw ArgumentError.value(value, name, 'must fit in u64 (0..=$_maxU64)');
+  }
+}
+
+void _requireOptionalU64(BigInt? value, String name) {
+  if (value != null) _requireU64(value, name);
+}
+
+void _requireOptionalU32(int? value, String name) {
+  if (value != null && (value < 0 || value > _maxU32)) {
+    throw RangeError.range(value, 0, _maxU32, name);
+  }
+}
+
+void _validateConfig(native.WalletConfig config) {
+  _requireOptionalU32(config.maxSpendInputs, 'config.maxSpendInputs');
+  _requireOptionalU64(
+    config.priorityFeeLamports,
+    'config.priorityFeeLamports',
+  );
+}
+
 NativeTransport _nativeTransport(SprTransport send) => (request) async {
   try {
-    return native.TransportOutcome.response(await send(request));
+    final response = await send(request);
+    if (response.status < 0 || response.status > _maxU16) {
+      return native.TransportOutcome.failure(
+        native.TransportFailure(
+          message: 'HTTP status ${response.status} outside u16 range',
+        ),
+      );
+    }
+    return native.TransportOutcome.response(response);
   } on TransportResponseLost catch (lost) {
+    final status = lost.status >= 0 && lost.status <= _maxU16
+        ? lost.status
+        : null;
     return native.TransportOutcome.failure(
       native.TransportFailure(
         message: _message(lost.cause),
-        status: lost.status,
+        status: status,
       ),
     );
   } catch (error) {

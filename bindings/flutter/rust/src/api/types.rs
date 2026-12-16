@@ -35,6 +35,7 @@ pub enum ProverWire {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WalletKeys {
+    pub owner: String,
     pub viewing_private_key: Vec<u8>,
     pub viewing_public_key: Vec<u8>,
     pub nullifier_private_key: Vec<u8>,
@@ -45,6 +46,7 @@ pub struct WalletKeys {
 impl fmt::Debug for WalletKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WalletKeys")
+            .field("owner", &self.owner)
             .field("viewing_private_key", &"<redacted>")
             .field("viewing_public_key", &self.viewing_public_key)
             .field("nullifier_private_key", &"<redacted>")
@@ -216,6 +218,7 @@ impl TryFrom<WalletKeys> for spr_wallet::WalletKeys {
 
     fn try_from(keys: WalletKeys) -> Result<Self, Self::Error> {
         Ok(Self {
+            owner: parse_pubkey(&keys.owner).map_err(|_| WalletError::InvalidWalletKeys)?,
             viewing_private_key: keys
                 .viewing_private_key
                 .try_into()
@@ -244,6 +247,7 @@ impl TryFrom<WalletKeys> for spr_wallet::WalletKeys {
 impl From<spr_wallet::WalletKeys> for WalletKeys {
     fn from(keys: spr_wallet::WalletKeys) -> Self {
         Self {
+            owner: keys.owner.to_string(),
             viewing_private_key: keys.viewing_private_key.to_vec(),
             viewing_public_key: keys.viewing_public_key.to_vec(),
             nullifier_private_key: keys.nullifier_private_key.to_vec(),
@@ -401,6 +405,7 @@ impl From<spr_wallet::ScanResult> for ScanResult {
             })
             .collect();
 
+        let outgoing_recipients = scan.outgoing_recipients_by_signature();
         let registry = scan.asset_registry();
         let activity = scan
             .activity()
@@ -408,11 +413,10 @@ impl From<spr_wallet::ScanResult> for ScanResult {
             .map(|entry: HistoryEntry| {
                 let outgoing = matches!(entry.kind, HistoryKind::Sent | HistoryKind::Withdrawal);
                 let recipients = if outgoing {
-                    let mut list: Vec<String> = scan
-                        .outgoing_recipients(entry.tx_signature)
-                        .into_iter()
-                        .map(|addr| addr.to_string())
-                        .collect();
+                    let mut list: Vec<String> = outgoing_recipients
+                        .get(&entry.tx_signature)
+                        .map(|addrs| addrs.iter().map(ToString::to_string).collect())
+                        .unwrap_or_default();
                     list.sort();
                     list
                 } else {

@@ -400,6 +400,7 @@ class WalletConfig {
 }
 
 class WalletKeys {
+  final String owner;
   final Uint8List viewingPrivateKey;
   final Uint8List viewingPublicKey;
   final Uint8List nullifierPrivateKey;
@@ -407,6 +408,7 @@ class WalletKeys {
   final List<Uint8List> retiredViewingPrivateKeys;
 
   const WalletKeys({
+    required this.owner,
     required this.viewingPrivateKey,
     required this.viewingPublicKey,
     required this.nullifierPrivateKey,
@@ -416,6 +418,7 @@ class WalletKeys {
 
   @override
   int get hashCode =>
+      owner.hashCode ^
       viewingPrivateKey.hashCode ^
       viewingPublicKey.hashCode ^
       nullifierPrivateKey.hashCode ^
@@ -427,6 +430,7 @@ class WalletKeys {
       identical(this, other) ||
       other is WalletKeys &&
           runtimeType == other.runtimeType &&
+          owner == other.owner &&
           viewingPrivateKey == other.viewingPrivateKey &&
           viewingPublicKey == other.viewingPublicKey &&
           nullifierPrivateKey == other.nullifierPrivateKey &&

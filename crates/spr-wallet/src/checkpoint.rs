@@ -17,6 +17,8 @@ use spr_transaction::{
     SpendableDecryptionResult, WalletUtxo,
 };
 
+type SeenTxKey = (Signature, Option<u16>, Option<(u16, u64)>);
+
 const PAGE_LIMIT: u32 = 1_000;
 
 /// Output of one resumable scan pass.
@@ -407,7 +409,7 @@ impl<'a, K: ShieldedKeys + ?Sized> ResumableScan<'a, K> {
 
     fn unseen(
         &self,
-        seen: &mut HashSet<(Signature, Option<u16>, Option<u64>)>,
+        seen: &mut HashSet<SeenTxKey>,
         transactions: Vec<ShieldedTransaction>,
     ) -> Vec<ShieldedTransaction> {
         transactions
@@ -417,7 +419,7 @@ impl<'a, K: ShieldedKeys + ?Sized> ResumableScan<'a, K> {
                     .proofless
                     .then(|| tx.output_slots.first())
                     .flatten()
-                    .map(|slot| slot.output_context.leaf_index);
+                    .map(|slot| (slot.output_context.tree_id, slot.output_context.leaf_index));
                 seen.insert((tx.tx_signature, tx.event_index, leaf))
             })
             .collect()
@@ -505,7 +507,9 @@ fn combine_owned(
         utxos.sort_by_key(|utxo| {
             (
                 utxo.slot,
-                utxo.tx_signature.as_ref().to_vec(),
+                *utxo.tx_signature.as_array(),
+                utxo.tree_id(),
+                utxo.leaf_index,
                 utxo.slot_index,
             )
         });

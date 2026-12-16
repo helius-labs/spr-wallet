@@ -283,6 +283,7 @@ mod tests {
     #[test]
     fn wallet_keys_debug_redacts_secrets() {
         let keys = WalletKeys {
+            owner: "11111111111111111111111111111111".to_string(),
             viewing_private_key: vec![0xaa; 32],
             viewing_public_key: vec![0xbb; 32],
             nullifier_private_key: vec![0xcc; 32],

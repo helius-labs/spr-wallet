@@ -89,7 +89,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     }
 
     pub fn export_keys(&self) -> WalletKeys {
-        export_keys(&self.keys)
+        export_keys(self.owner, &self.keys)
     }
 
     pub fn client(&self) -> &SprClient<R, I> {

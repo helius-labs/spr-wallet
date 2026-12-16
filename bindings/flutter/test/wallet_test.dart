@@ -16,6 +16,7 @@ const config = WalletConfig(
 );
 
 final savedKeys = WalletKeys(
+  owner: owner,
   viewingPrivateKey: Uint8List.fromList([1]),
   viewingPublicKey: Uint8List.fromList([2]),
   nullifierPrivateKey: Uint8List.fromList([3]),
@@ -102,6 +103,7 @@ class FakeWallet implements Wallet {
 
   Completer<void>? holdScan;
   WalletError? scanError;
+  WalletError? submitError;
   Object? shieldedAddressError;
   bool disposed = false;
   List<String> spendSigners = const [owner];
@@ -234,6 +236,7 @@ class FakeWallet implements Wallet {
     required List<Uint8List> signatures,
   }) async {
     submitted.add((pending, signatures));
+    if (submitError case final error?) throw error;
     return nextOutcome;
   }
 
@@ -463,6 +466,18 @@ void main() {
     );
     expect(lost.status, 200);
     expect(lost.message, 'eof');
+
+    final badStatus = failureOf(
+      await callWith(
+        (_) async => TransportResponse(
+          status: -1,
+          headers: const {},
+          body: Uint8List(0),
+        ),
+      ),
+    );
+    expect(badStatus.message, contains('outside u16 range'));
+    expect(badStatus.status, isNull);
   });
 
   test('failed open disposes native wallet cleanly', () async {
@@ -490,6 +505,165 @@ void main() {
     );
     expect(native.cancelled, hasLength(1));
     expect(native.submitted, isEmpty);
+  });
+
+  test('sign-and-submit cancels on pre-broadcast signature rejection only', () async {
+    final (wallet, native, _, _) = await openWallet();
+    addTearDown(wallet.close);
+
+    native.submitError = const WalletError.signatureInvalid();
+    await expectLater(
+      wallet.spend(
+        payments: [Payment.private(recipient: owner, amount: BigInt.one)],
+      ),
+      throwsA(isA<WalletError_SignatureInvalid>()),
+    );
+    expect(native.cancelled, hasLength(1));
+
+    native.submitError = WalletError.signatureCountMismatch(
+      expected: BigInt.one,
+      got: BigInt.zero,
+    );
+    await expectLater(
+      wallet.deposit(BigInt.one),
+      throwsA(isA<WalletError_SignatureCountMismatch>()),
+    );
+    expect(native.cancelled, hasLength(2));
+
+    // Non-signature submit errors (e.g. transport / RPC failures) leave pending
+    // management to Rust rather than calling cancel on a submitted entry.
+    native.submitError = const WalletError.client(reason: 'rpc down');
+    await expectLater(
+      wallet.deposit(BigInt.one),
+      throwsA(isA<WalletError_Client>()),
+    );
+    expect(native.cancelled, hasLength(2));
+  });
+
+  test('rejects out-of-range u64 and u32 values before crossing the bridge', () async {
+    final overU64 = (BigInt.one << 64) + BigInt.from(7);
+    final maxU64 = (BigInt.one << 64) - BigInt.one;
+    const overU32 = 0x100000000;
+
+    // WalletConfig validation on open / openWithKeys.
+    for (final badConfig in [
+      WalletConfig(
+        rpcUrl: config.rpcUrl,
+        indexerUrl: config.indexerUrl,
+        proverUrl: config.proverUrl,
+        priorityFeeLamports: -BigInt.one,
+      ),
+      WalletConfig(
+        rpcUrl: config.rpcUrl,
+        indexerUrl: config.indexerUrl,
+        proverUrl: config.proverUrl,
+        priorityFeeLamports: overU64,
+      ),
+      const WalletConfig(
+        rpcUrl: 'https://rpc.example',
+        indexerUrl: 'https://indexer.example',
+        proverUrl: 'https://prover.example',
+        maxSpendInputs: -1,
+      ),
+      const WalletConfig(
+        rpcUrl: 'https://rpc.example',
+        indexerUrl: 'https://indexer.example',
+        proverUrl: 'https://prover.example',
+        maxSpendInputs: overU32,
+      ),
+    ]) {
+      final backend = FakeBackend(FakeWallet());
+      await expectLater(
+        SprWallet.open(
+          config: badConfig,
+          signer: RecordingSigner(),
+          backend: backend,
+        ),
+        throwsArgumentError,
+      );
+      expect(backend.config, isNull);
+      await expectLater(
+        SprWallet.openWithKeys(
+          config: badConfig,
+          solanaPublicKey: owner,
+          keys: savedKeys,
+          backend: backend,
+        ),
+        throwsArgumentError,
+      );
+      expect(backend.config, isNull);
+    }
+
+    final (wallet, native, _, _) = await openWallet();
+    addTearDown(wallet.close);
+
+    // Deposit amount & priority fee boundaries.
+    await expectLater(wallet.prepareDeposit(overU64), throwsArgumentError);
+    await expectLater(wallet.prepareDeposit(-BigInt.one), throwsArgumentError);
+    await expectLater(
+      wallet.prepareDeposit(BigInt.one, priorityFeeLamports: -BigInt.one),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.prepareDeposit(BigInt.one, priorityFeeLamports: overU64),
+      throwsArgumentError,
+    );
+
+    // Spend payment amounts & priority fee boundaries.
+    await expectLater(
+      wallet.prepareSpend(
+        payments: [Payment.private(recipient: owner, amount: overU64)],
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.prepareSpend(
+        payments: [Payment.public(recipient: owner, amount: -BigInt.one)],
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.prepareSpend(
+        payments: [Payment.private(recipient: owner, amount: BigInt.one)],
+        priorityFeeLamports: -BigInt.one,
+      ),
+      throwsArgumentError,
+    );
+
+    // Registration, merging, merge, and reconcileSignature boundaries.
+    await expectLater(
+      wallet.prepareRegistration(priorityFeeLamports: overU64),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.prepareMerging(true, priorityFeeLamports: -BigInt.one),
+      throwsArgumentError,
+    );
+    await expectLater(wallet.prepareMerge(maxInputs: -1), throwsRangeError);
+    await expectLater(wallet.prepareMerge(maxInputs: overU32), throwsRangeError);
+    await expectLater(
+      wallet.prepareMerge(priorityFeeLamports: overU64),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.reconcileSignature('sig', lastValidBlockHeight: -BigInt.one),
+      throwsArgumentError,
+    );
+    await expectLater(
+      wallet.reconcileSignature('sig', lastValidBlockHeight: overU64),
+      throwsArgumentError,
+    );
+
+    expect(native.priorityFees, isEmpty);
+    expect(native.reconciledSignatures, isEmpty);
+
+    // Exact u64::MAX is accepted and forwarded unchanged.
+    final atMax = await wallet.prepareDeposit(
+      maxU64,
+      priorityFeeLamports: maxU64,
+    );
+    expect((atMax.operation as Operation_Deposit).amount, maxU64);
+    expect(atMax.priorityFeeLamports, maxU64);
   });
 
   test('external signing and reconciliation paths forward arguments cleanly', () async {

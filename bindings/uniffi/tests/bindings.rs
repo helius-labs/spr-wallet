@@ -128,6 +128,49 @@ fn a_deposit_reads_as_a_balance_activity_and_spendable_utxo() {
 }
 
 #[test]
+fn a_checkpoint_is_exported_for_the_application_to_keep_and_hand_back() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
+
+    // Nothing to keep before a scan; after it, the account's history
+    // through the slot the scan was final at.
+    assert_eq!(block_on(wallet.export_checkpoint()), Ok(None));
+    scan(&wallet).unwrap();
+    let kept = block_on(wallet.export_checkpoint()).unwrap().unwrap();
+    assert_eq!((kept.through, kept.transactions), (RPC_SLOT, 1));
+
+    // The same account opened again takes it, and reads the same balance.
+    let later = open(&signer, Arc::clone(&transport)).unwrap();
+    assert_eq!(
+        block_on(later.restore_checkpoint(kept.bytes.clone())),
+        Ok(true)
+    );
+    assert_eq!(
+        holdings(&scan(&later).unwrap().balances),
+        [(None, 1_500, 1)]
+    );
+    assert_eq!(
+        block_on(later.restore_checkpoint(kept.bytes.clone())),
+        Ok(false)
+    );
+
+    // Another account does not, and neither does anything that is no
+    // checkpoint: both are a failure the application can tell apart.
+    let other = open(&Keypair::new(), Transport::empty()).unwrap();
+    assert_eq!(
+        block_on(other.restore_checkpoint(kept.bytes)),
+        Err(WalletError::InvalidScanCheckpoint)
+    );
+    assert_eq!(
+        block_on(other.restore_checkpoint(vec![1, 2, 3])),
+        Err(WalletError::InvalidScanCheckpoint)
+    );
+}
+
+#[test]
 fn a_token_is_read_once_the_pools_registrations_name_it() {
     let signer = Keypair::new();
     let transport = Transport::empty();
@@ -345,10 +388,25 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
     assert!(block_on(wallet.prepare_registration(false, None, None))
         .unwrap()
         .is_none());
-    let opt_in = block_on(wallet.prepare_merging(true, None))
+    let opt_in = block_on(wallet.prepare_merging(true, None, None))
         .unwrap()
         .unwrap();
     assert_eq!(opt_in.operation(), Operation::Merging { enabled: true });
+    assert_eq!(opt_in.signers(), std::slice::from_ref(&account));
+
+    // A sponsor pays the opt-in's fee; the account signs beside it.
+    let sponsor = Keypair::new().pubkey().to_string();
+    let sponsored = block_on(wallet.prepare_merging(true, Some(sponsor.clone()), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(sponsored.fee_payer(), sponsor);
+    assert_eq!(sponsored.signers(), [sponsor, account.clone()]);
+    assert_eq!(
+        block_on(wallet.prepare_merging(true, Some("not a key".into()), None)).err(),
+        Some(WalletError::InvalidPubkey {
+            value: "not a key".into()
+        })
+    );
 
     // Both on chain: nothing is left.
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, true));
@@ -358,7 +416,7 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
             merging_enabled: true
         })
     );
-    assert!(block_on(wallet.prepare_merging(true, None))
+    assert!(block_on(wallet.prepare_merging(true, None, None))
         .unwrap()
         .is_none());
 

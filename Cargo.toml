@@ -12,17 +12,18 @@ license = "Apache-2.0"
 repository = "https://github.com/helius-labs/spr-wallet"
 
 [workspace.dependencies]
-# Core Zolana SDK crates pinned to helius-labs/privacy-rings (combines main + PRs #713, #731, #733, #734;
-# switch to merged `main` commit once those PRs land).
-spr-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4", default-features = false }
-spr-client = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4", default-features = false }
-spr-event = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-indexer-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-instruction = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-keypair = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-transaction = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4" }
-spr-user-registry-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "4350d8e2455951f965e26f71703f3fd59285d1c4", features = ["solana"] }
+# Core Zolana SDK crates pinned to helius-labs/privacy-rings: the earlier pin (main + PRs #713, #731,
+# #733, #734) with main merged in again, for #714 and #717. Switch to a merged `main` commit once
+# those PRs land.
+spr-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b", default-features = false }
+spr-client = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b", default-features = false }
+spr-event = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-indexer-api = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-instruction = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-keypair = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-transaction = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b" }
+spr-user-registry-interface = { git = "https://github.com/helius-labs/privacy-rings", rev = "4d69e593b383b545bb10a66bff5851585575b94b", features = ["solana"] }
 
 # Local workspace crate.
 spr-wallet = { path = "crates/spr-wallet", version = "0.10.0" }

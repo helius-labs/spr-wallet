@@ -998,9 +998,20 @@ fn registration_status_and_prepare_registration_and_merging() {
         .prepare_registration(false, None, None)
         .unwrap()
         .is_none());
-    assert!(wallet.prepare_merging(false, None).unwrap().is_none());
-    let opt_in = wallet.prepare_merging(true, None).unwrap().unwrap();
+    assert!(wallet.prepare_merging(false, None, None).unwrap().is_none());
+    let opt_in = wallet.prepare_merging(true, None, None).unwrap().unwrap();
     assert_eq!(opt_in.operation(), &Operation::Merging { enabled: true });
+    assert_eq!(opt_in.signers(), &[signer.pubkey()]);
+
+    // A sponsor pays the opt-in's fee; the owner still signs for its record.
+    let sponsored = wallet
+        .prepare_merging(true, Some(payer.pubkey()), Some(4_200))
+        .unwrap()
+        .unwrap();
+    assert_eq!(sponsored.operation(), &Operation::Merging { enabled: true });
+    assert_eq!(sponsored.signers(), &[payer.pubkey(), signer.pubkey()]);
+    assert_eq!(sponsored.fee_payer(), payer.pubkey());
+    assert_eq!(sponsored.priority_fee_lamports(), 4_200);
 
     // Registered with merging enabled.
     register_user(
@@ -1016,8 +1027,11 @@ fn registration_status_and_prepare_registration_and_merging() {
             merging_enabled: true
         }
     );
-    assert!(wallet.prepare_merging(true, None).unwrap().is_none());
-    let opt_out = wallet.prepare_merging(false, None).unwrap().unwrap();
+    assert!(wallet
+        .prepare_merging(true, Some(payer.pubkey()), None)
+        .unwrap()
+        .is_none());
+    let opt_out = wallet.prepare_merging(false, None, None).unwrap().unwrap();
     assert_eq!(opt_out.operation(), &Operation::Merging { enabled: false });
 
     // Conflict when record publishes different keys.

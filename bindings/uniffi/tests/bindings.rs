@@ -345,10 +345,25 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
     assert!(block_on(wallet.prepare_registration(false, None, None))
         .unwrap()
         .is_none());
-    let opt_in = block_on(wallet.prepare_merging(true, None))
+    let opt_in = block_on(wallet.prepare_merging(true, None, None))
         .unwrap()
         .unwrap();
     assert_eq!(opt_in.operation(), Operation::Merging { enabled: true });
+    assert_eq!(opt_in.signers(), std::slice::from_ref(&account));
+
+    // A sponsor pays the opt-in's fee; the account signs beside it.
+    let sponsor = Keypair::new().pubkey().to_string();
+    let sponsored = block_on(wallet.prepare_merging(true, Some(sponsor.clone()), None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(sponsored.fee_payer(), sponsor);
+    assert_eq!(sponsored.signers(), [sponsor, account.clone()]);
+    assert_eq!(
+        block_on(wallet.prepare_merging(true, Some("not a key".into()), None)).err(),
+        Some(WalletError::InvalidPubkey {
+            value: "not a key".into()
+        })
+    );
 
     // Both on chain: nothing is left.
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, true));
@@ -358,7 +373,7 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
             merging_enabled: true
         })
     );
-    assert!(block_on(wallet.prepare_merging(true, None))
+    assert!(block_on(wallet.prepare_merging(true, None, None))
         .unwrap()
         .is_none());
 

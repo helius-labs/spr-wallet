@@ -57,6 +57,8 @@ pub enum WalletError {
     UnknownPendingTransaction,
     #[error("invalid pending transaction state: {0}")]
     InvalidPendingState(&'static str),
+    #[error("scan checkpoint is malformed, of another version, or of other keys")]
+    InvalidScanCheckpoint,
     #[error("prover response is not a valid proof of the pinned key")]
     ProofMalformed,
     #[error("proof verification failed")]

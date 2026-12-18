@@ -32,6 +32,7 @@ pub enum WalletError {
     SignatureCountMismatch { expected: u64, got: u64 },
     UnknownPendingTransaction,
     InvalidPendingState { reason: String },
+    InvalidScanCheckpoint,
     ProverPolicyMissing,
     ProofMalformed,
     ProofInvalid,
@@ -112,6 +113,7 @@ impl From<spr_wallet::WalletError> for WalletError {
             Core::InvalidPendingState(reason) => Self::InvalidPendingState {
                 reason: reason.to_string(),
             },
+            Core::InvalidScanCheckpoint => Self::InvalidScanCheckpoint,
             Core::ProofMalformed => Self::ProofMalformed,
             Core::ProofInvalid => Self::ProofInvalid,
             Core::TransactionTooLarge => Self::TransactionTooLarge,

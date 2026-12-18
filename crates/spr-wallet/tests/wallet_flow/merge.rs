@@ -17,7 +17,10 @@ fn merges_utxos() {
     }
     let wallet = open(&owner);
     register(&wallet, &owner);
-    if let Some(pending) = wallet.prepare_merging(true, None).expect("prepare merging") {
+    if let Some(pending) = wallet
+        .prepare_merging(true, None, None)
+        .expect("prepare merging")
+    {
         submit(&wallet, &[&owner], pending);
     }
     assert_eq!(
@@ -26,7 +29,7 @@ fn merges_utxos() {
             merging_enabled: true
         }
     );
-    assert!(wallet.prepare_merging(true, None).unwrap().is_none());
+    assert!(wallet.prepare_merging(true, None, None).unwrap().is_none());
 
     for _ in 0..2 {
         let pending = wallet

@@ -133,9 +133,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         )))
     }
 
+    /// Prepare the owner's opt in to (or out of) merges, with `fee_payer`
+    /// paying the fee, or the owner when `None`. The owner signs either way:
+    /// the record is its own.
     pub fn prepare_merging(
         &self,
         enabled: bool,
+        fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
         let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? else {
@@ -163,7 +167,8 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             ComputeBudgetConfig::for_instruction_count(1),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let unsigned = UnsignedMessage::compile(&self.owner, vec![instruction], blockhash, budget)?;
+        let payer = fee_payer.unwrap_or(self.owner);
+        let unsigned = UnsignedMessage::compile(&payer, vec![instruction], blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Merging { enabled },

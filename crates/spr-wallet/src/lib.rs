@@ -17,6 +17,7 @@ mod wallet;
 #[cfg(test)]
 mod tests;
 
+pub use checkpoint::ExportedCheckpoint;
 pub use error::WalletError;
 pub use keys::{derivation_message, WalletKeys};
 pub use pending::{

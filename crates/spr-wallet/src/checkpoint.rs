@@ -11,10 +11,15 @@ use spr_client::{
     fetch_spl_asset_registrations, ClientError, EncryptedUtxoMatch, HistoryFilters,
     IndexerRpcConfig, Rpc, ShieldedTransaction, SlotFilter,
 };
+use spr_event::MessageData;
 use spr_keypair::X25519Pubkey;
 use spr_transaction::{
-    verify_owned, AssetRegistry, DecryptionResult, History, OwnedUtxos, ShieldedKeys,
-    SpendableDecryptionResult, WalletUtxo,
+    verify_owned, AssetRegistry, DecryptionResult, History, OutputContext, OutputSlot, OwnedUtxos,
+    ShieldedKeys, SpendableDecryptionResult, WalletUtxo,
+};
+use wincode::{
+    config::{self, Configuration},
+    SchemaRead, SchemaWrite,
 };
 
 type SeenTxKey = (Signature, Option<u16>, Option<(u16, u64)>);
@@ -61,6 +66,232 @@ struct CachedFinalized {
     spent_nullifiers: HashSet<[u8; 32]>,
     unknown_asset_ids: BTreeSet<u64>,
     unknown_mints: BTreeSet<Pubkey>,
+}
+
+/// The wallet's scan checkpoint, for the application to keep between runs.
+///
+/// A wallet opened later with the same keys and given `bytes` back
+/// ([`Wallet::restore_checkpoint`](crate::Wallet::restore_checkpoint)) scans from `through` on, in place of the
+/// account's whole history.
+///
+/// `bytes` name the account's transactions, which is what its viewing key
+/// reveals: store them as a secret. They hold no key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExportedCheckpoint {
+    /// The slot the kept history is complete and final through.
+    pub through: u64,
+    /// How many transactions are kept. `through` moves with every scan; a
+    /// copy is worth writing again when this does.
+    pub transactions: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// Without the bytes: they name the account's transactions, and a log is no
+/// place for them.
+impl std::fmt::Debug for ExportedCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportedCheckpoint")
+            .field("through", &self.through)
+            .field("transactions", &self.transactions)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
+const EXPORT_MAGIC: [u8; 4] = *b"SPRC";
+const EXPORT_VERSION: u8 = 1;
+/// Room for a long history. The limit bounds what one collection may ask for
+/// before its elements are read, and the default of 4 MiB is met by the list
+/// of transactions itself at some fifteen thousand of them.
+const EXPORT_PREALLOCATION_LIMIT: usize = 64 << 20;
+const MAX_EXPORT_BYTES: usize = 256 << 20;
+
+type ExportConfig = Configuration<true, EXPORT_PREALLOCATION_LIMIT>;
+
+const fn export_config() -> ExportConfig {
+    Configuration::default().with_preallocation_size_limit::<EXPORT_PREALLOCATION_LIMIT>()
+}
+
+/// What a checkpoint is exported as, after `EXPORT_MAGIC` and
+/// `EXPORT_VERSION`: the finalized transactions as the indexer gave them and
+/// what the scan concluded from them. The decryptions kept beside them in
+/// memory are left out; a scan makes them again from the transactions.
+#[derive(SchemaRead, SchemaWrite)]
+struct ExportV1 {
+    through: u64,
+    owner_tag: [u8; 32],
+    nullifier_pubkey: [u8; 32],
+    viewing_keys: Vec<[u8; 32]>,
+    transactions: Vec<ExportedTransactionV1>,
+    utxos: Vec<[u8; 32]>,
+    unresolved_asset_ids: Vec<u64>,
+    unresolved_mints: Vec<[u8; 32]>,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct ExportedTransactionV1 {
+    slot: u64,
+    signature: [u8; 64],
+    event_index: Option<u16>,
+    tx_viewing_pk: Option<[u8; 33]>,
+    salt: Option<[u8; 16]>,
+    output_slots: Vec<ExportedOutputSlotV1>,
+    messages: Vec<ExportedMessageV1>,
+    nullifiers: Vec<[u8; 32]>,
+    proofless: bool,
+    ring_config: Option<[u8; 32]>,
+    ring_program_id: Option<[u8; 32]>,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct ExportedOutputSlotV1 {
+    view_tag: [u8; 32],
+    hash: [u8; 32],
+    tree_id: u16,
+    leaf_index: u64,
+    payload: Vec<u8>,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct ExportedMessageV1 {
+    view_tag: [u8; 32],
+    data: Vec<u8>,
+}
+
+impl ScanCheckpoint {
+    /// How many finalized transactions the checkpoint holds.
+    pub(crate) fn transaction_count(&self) -> usize {
+        self.transactions.len()
+    }
+
+    /// The checkpoint as bytes to keep between runs: versioned, and bound to
+    /// the keys it was scanned with.
+    pub(crate) fn export(&self) -> Vec<u8> {
+        let export = ExportV1 {
+            through: self.through,
+            owner_tag: self.owner_tag,
+            nullifier_pubkey: self.nullifier_pubkey,
+            viewing_keys: self.viewing_keys.iter().copied().collect(),
+            transactions: self
+                .transactions
+                .iter()
+                .map(|tx| ExportedTransactionV1 {
+                    slot: tx.slot,
+                    signature: *tx.tx_signature.as_array(),
+                    event_index: tx.event_index,
+                    tx_viewing_pk: tx.tx_viewing_pk.map(|key| *key.as_bytes()),
+                    salt: tx.salt,
+                    output_slots: tx
+                        .output_slots
+                        .iter()
+                        .map(|slot| ExportedOutputSlotV1 {
+                            view_tag: slot.view_tag,
+                            hash: slot.output_context.hash,
+                            tree_id: slot.output_context.tree_id,
+                            leaf_index: slot.output_context.leaf_index,
+                            payload: slot.payload.clone(),
+                        })
+                        .collect(),
+                    messages: tx
+                        .messages
+                        .iter()
+                        .map(|message| ExportedMessageV1 {
+                            view_tag: message.view_tag,
+                            data: message.data.clone(),
+                        })
+                        .collect(),
+                    nullifiers: tx.nullifiers.clone(),
+                    proofless: tx.proofless,
+                    ring_config: tx.ring_config.map(|address| address.to_bytes()),
+                    ring_program_id: tx.ring_program_id.map(|address| address.to_bytes()),
+                })
+                .collect(),
+            utxos: self.utxos.iter().copied().collect(),
+            unresolved_asset_ids: self.unresolved_asset_ids.iter().copied().collect(),
+            unresolved_mints: self.unresolved_mints.iter().map(Pubkey::to_bytes).collect(),
+        };
+        let payload = config::serialize(&export, export_config())
+            .expect("a checkpoint always serializes into memory");
+        let mut bytes = Vec::with_capacity(EXPORT_MAGIC.len() + 1 + payload.len());
+        bytes.extend_from_slice(&EXPORT_MAGIC);
+        bytes.push(EXPORT_VERSION);
+        bytes.extend_from_slice(&payload);
+        bytes
+    }
+
+    /// Reads [`Self::export`]'s bytes back. `None` for bytes of another
+    /// version, with anything after them, or that are not a checkpoint.
+    pub(crate) fn import(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_EXPORT_BYTES {
+            return None;
+        }
+        let payload = bytes
+            .strip_prefix(&EXPORT_MAGIC)?
+            .strip_prefix(&[EXPORT_VERSION])?;
+        let export: ExportV1 = config::deserialize_exact(payload, export_config()).ok()?;
+        let transactions = export
+            .transactions
+            .into_iter()
+            .map(|tx| {
+                Some(ShieldedTransaction {
+                    slot: tx.slot,
+                    tx_signature: Signature::from(tx.signature),
+                    event_index: tx.event_index,
+                    tx_viewing_pk: match tx.tx_viewing_pk {
+                        Some(key) => Some(X25519Pubkey::from_bytes(key).ok()?),
+                        None => None,
+                    },
+                    salt: tx.salt,
+                    output_slots: tx
+                        .output_slots
+                        .into_iter()
+                        .map(|slot| OutputSlot {
+                            view_tag: slot.view_tag,
+                            output_context: OutputContext {
+                                hash: slot.hash,
+                                tree_id: slot.tree_id,
+                                leaf_index: slot.leaf_index,
+                            },
+                            payload: slot.payload,
+                        })
+                        .collect(),
+                    messages: tx
+                        .messages
+                        .into_iter()
+                        .map(|message| MessageData {
+                            view_tag: message.view_tag,
+                            data: message.data,
+                        })
+                        .collect(),
+                    nullifiers: tx.nullifiers,
+                    proofless: tx.proofless,
+                    ring_config: tx.ring_config.map(Pubkey::new_from_array),
+                    ring_program_id: tx.ring_program_id.map(Pubkey::new_from_array),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            through: export.through,
+            owner_tag: export.owner_tag,
+            nullifier_pubkey: export.nullifier_pubkey,
+            viewing_keys: export.viewing_keys.into_iter().collect(),
+            transactions,
+            utxos: export.utxos.into_iter().collect(),
+            unresolved_asset_ids: export.unresolved_asset_ids.into_iter().collect(),
+            unresolved_mints: export
+                .unresolved_mints
+                .into_iter()
+                .map(Pubkey::new_from_array)
+                .collect(),
+            cached: None,
+        })
+    }
+
+    /// Whether the checkpoint was scanned with `keys`: a scan resumes from
+    /// no other.
+    pub(crate) fn is_of<K: ShieldedKeys + ?Sized>(&self, keys: &K) -> Result<bool, ClientError> {
+        Ok(KeyScope::from_keys(keys)?.matches(self))
+    }
 }
 
 struct KeyScope {
@@ -1026,6 +1257,103 @@ mod tests {
         ResumableScan::new(keys, assets)
             .with_indexer_config(IndexerRpcConfig::at_slot(require_slot))
             .with_finalized_slot(finalized_slot)
+    }
+
+    #[test]
+    fn an_exported_checkpoint_reads_back_as_it_was() {
+        let mut viewing_pk = [7u8; 33];
+        viewing_pk[0] = 0x04;
+        let transaction = |slot: u64, full: bool| ShieldedTransaction {
+            slot,
+            tx_signature: Signature::from([slot as u8; 64]),
+            event_index: full.then_some(3),
+            tx_viewing_pk: full.then(|| X25519Pubkey::from_bytes(viewing_pk).unwrap()),
+            salt: full.then_some([5; 16]),
+            output_slots: vec![OutputSlot {
+                view_tag: [1; 32],
+                output_context: OutputContext {
+                    hash: [2; 32],
+                    tree_id: TREE,
+                    leaf_index: u64::MAX - slot,
+                },
+                payload: vec![9; usize::from(full) * 300],
+            }],
+            messages: if full {
+                vec![MessageData {
+                    view_tag: [3; 32],
+                    data: vec![4, 5, 6],
+                }]
+            } else {
+                Vec::new()
+            },
+            nullifiers: if full {
+                vec![[6; 32], [7; 32]]
+            } else {
+                Vec::new()
+            },
+            proofless: !full,
+            ring_config: full.then_some(MINT_A),
+            ring_program_id: full.then_some(MINT_B),
+        };
+        let checkpoint = ScanCheckpoint {
+            through: 41,
+            owner_tag: [11; 32],
+            nullifier_pubkey: [12; 32],
+            viewing_keys: [[13; 32], [14; 32]].into(),
+            transactions: vec![transaction(8, true), transaction(9, false)],
+            utxos: [[15; 32]].into(),
+            unresolved_asset_ids: [3, 900].into(),
+            unresolved_mints: [MINT_A].into(),
+            cached: None,
+        };
+
+        let bytes = checkpoint.export();
+        assert_eq!(ScanCheckpoint::import(&bytes), Some(checkpoint.clone()));
+
+        // What is kept in memory beside the transactions is not exported.
+        let cached = ScanCheckpoint {
+            cached: Some(CachedFinalized::default()),
+            ..checkpoint.clone()
+        };
+        assert_eq!(cached.export(), bytes);
+
+        // An empty checkpoint is one too.
+        let empty = ScanCheckpoint::default();
+        assert_eq!(ScanCheckpoint::import(&empty.export()), Some(empty));
+
+        assert_eq!(
+            format!(
+                "{:?}",
+                ExportedCheckpoint {
+                    through: 41,
+                    transactions: 2,
+                    bytes: bytes.clone(),
+                }
+            ),
+            format!(
+                "ExportedCheckpoint {{ through: 41, transactions: 2, bytes: <{} bytes> }}",
+                bytes.len()
+            )
+        );
+
+        // A history longer than the default limit on one collection reads
+        // back too. That limit alone would refuse it.
+        let long = ScanCheckpoint {
+            transactions: (0..20_000).map(|slot| transaction(slot, false)).collect(),
+            ..checkpoint.clone()
+        };
+        let long_bytes = long.export();
+        assert!(wincode::deserialize::<ExportV1>(&long_bytes[5..]).is_err());
+        assert_eq!(ScanCheckpoint::import(&long_bytes), Some(long));
+
+        // A viewing key that is no key is not taken.
+        let at = bytes
+            .windows(viewing_pk.len())
+            .position(|window| window == viewing_pk)
+            .unwrap();
+        let mut damaged = bytes.clone();
+        damaged[at] = 0x05;
+        assert_eq!(ScanCheckpoint::import(&damaged), None);
     }
 
     #[test]

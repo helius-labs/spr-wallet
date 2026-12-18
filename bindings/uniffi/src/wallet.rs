@@ -254,6 +254,24 @@ impl SprWallet {
         self.call(|wallet| Ok(wallet.scan()?.into())).await
     }
 
+    /// What the user registry says of a shielded address the application was
+    /// handed, before it is paid with `Payment.Shielded`. A spend does not run
+    /// this: it is the application's check to run, when an address is entered
+    /// and again before sending. `Replaced` names the address to use.
+    ///
+    /// The RPC and the indexer must hold the same record; when they do not,
+    /// this fails with `RecipientKeysMismatch` and gives neither's answer.
+    pub async fn check_shielded_address(
+        &self,
+        address: String,
+    ) -> Result<crate::types::RegisteredAddress, WalletError> {
+        self.call(move |wallet| {
+            let address = crate::types::parse_shielded_address(address)?;
+            Ok(wallet.check_shielded_address(&address)?.into())
+        })
+        .await
+    }
+
     /// The checkpoint the last scan left, to keep between launches. `None`
     /// before a scan has left one.
     pub async fn export_checkpoint(

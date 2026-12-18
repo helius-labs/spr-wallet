@@ -1253,6 +1253,61 @@ fn a_shielded_address_is_paid_as_given_without_the_registry() {
 }
 
 #[test]
+fn a_handed_shielded_address_is_checked_against_the_registry_on_both_servers() {
+    use crate::RegisteredAddress;
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&Keypair::new(), &backend);
+    let address = open_wallet(&recipient, &backend).shielded_address();
+    let owner = recipient.pubkey();
+    let mismatch = Err(WalletError::RecipientKeysMismatch { recipient: owner });
+
+    // Nobody registered the account: there is nothing to compare with.
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+
+    // The record publishes the address's keys.
+    register_user(&backend, owner, &address, false, true);
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::Current)
+    );
+
+    // An address kept from before the owner rotated its viewing key: the
+    // check names the one the record publishes now, for the same account.
+    let stale = ShieldedAddress {
+        viewing_pubkey: wallet.shielded_address().viewing_pubkey,
+        ..address
+    };
+    assert_eq!(
+        wallet.check_shielded_address(&stale),
+        Ok(RegisteredAddress::Replaced { current: address })
+    );
+
+    // The indexer holds other keys than the RPC: neither answer is given,
+    // for the address that matches the RPC or for the one that does not.
+    register_user(&backend, owner, &address, false, false);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    assert_eq!(wallet.check_shielded_address(&stale), mismatch);
+
+    // A record only one of them has is no answer either.
+    backend.state().user_records.insert(owner, None);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    let (record, _) = user_record_pda(&owner);
+    let kept = backend.state().accounts.remove(&record).unwrap();
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+    backend.state().accounts.insert(record, kept);
+    register_user(&backend, owner, &address, false, true);
+    backend.state().accounts.remove(&record);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+}
+
+#[test]
 fn prepare_spend_rejects_invalid_proof_and_releases_reserved_inputs() {
     let signer = Keypair::new();
     let recipient = Keypair::new();

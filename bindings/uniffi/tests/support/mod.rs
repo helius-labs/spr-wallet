@@ -175,7 +175,14 @@ impl SprTransport for Transport {
                 .unwrap()
                 .push(call["params"]["minContextSlot"].as_u64());
         }
-        let result = if indexer {
+        let result = if indexer && method == "getUserRecords" {
+            // The indexer has no record of anybody.
+            let owners = call["params"]["owners"].as_array().map_or(1, Vec::len);
+            serde_json::json!({
+                "context": { "blockTime": 0, "slot": RPC_SLOT },
+                "records": vec![serde_json::Value::Null; owners],
+            })
+        } else if indexer {
             let slot_gt = call["params"]["filters"]["slot"]["gt"].as_u64();
             let deposits = self.deposits.lock().unwrap().clone();
             deposits

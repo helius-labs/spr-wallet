@@ -25,6 +25,7 @@ pub use pending::{
 };
 pub use prepare::RegistrationStatus;
 pub use scan::{Balance, ScanResult};
+pub use spr_client::user_registry::RegisteredAddress;
 pub use spr_keypair::ShieldedAddress;
 pub use spr_transaction::{HistoryEntry, HistoryKind, SOL_MINT};
 pub use wallet::Wallet;

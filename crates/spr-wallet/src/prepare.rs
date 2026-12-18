@@ -10,8 +10,9 @@ use solana_pubkey::Pubkey;
 use spr_client::{
     assemble, transaction_size,
     user_registry::{
-        build_registration_transaction_sync, fetch_user_record_optional_checked,
-        resolved_address_from_record, set_merge_encryption_instruction,
+        build_registration_transaction_sync, check_shielded_address,
+        fetch_user_record_optional_checked, resolved_address_from_record,
+        set_merge_encryption_instruction, RegisteredAddress,
     },
     BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, HistoryFilters,
     InstructionProof, MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc,
@@ -69,6 +70,50 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         } else {
             RegistrationStatus::Conflict
         })
+    }
+
+    /// What the user registry says of a shielded address the caller was
+    /// handed, before paying it with [`Payment::Shielded`]: its account has
+    /// no record, the record publishes these keys, or it publishes others,
+    /// with the address it publishes now.
+    ///
+    /// A spend does not run this. It is the caller's check to run and to act
+    /// on: an address that was replaced is stale or damaged, and a payment to
+    /// it may be lost.
+    ///
+    /// The answer is the RPC's record, and the caught-up indexer must hold
+    /// the same keys, as for a payment by account: one server alone cannot
+    /// name the address a caller is told to use.
+    pub fn check_shielded_address(
+        &self,
+        address: &ShieldedAddress,
+    ) -> Result<RegisteredAddress, WalletError> {
+        let status = check_shielded_address(&self.client, address)?;
+        let published = match status {
+            RegisteredAddress::NotRegistered => None,
+            RegisteredAddress::Current => Some(*address),
+            RegisteredAddress::Replaced { current } => Some(current),
+        };
+        let owner = address.solana_address()?;
+        let indexed = self
+            .client
+            .get_user_records(vec![owner], Some(self.caught_up()?))?
+            .records;
+        let [indexed] = indexed.as_slice() else {
+            return Err(ClientError::Rpc("inconsistent user records response".into()).into());
+        };
+        let agrees = match (published, indexed) {
+            (None, None) => true,
+            (Some(published), Some(indexed)) => {
+                indexed.nullifier_pubkey == published.nullifier_pubkey
+                    && indexed.viewing_pubkey == *published.viewing_pubkey.as_bytes()
+            }
+            _ => false,
+        };
+        if !agrees {
+            return Err(WalletError::RecipientKeysMismatch { recipient: owner });
+        }
+        Ok(status)
     }
 
     pub fn prepare_registration(

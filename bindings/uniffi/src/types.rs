@@ -225,6 +225,40 @@ pub enum Payment {
     },
 }
 
+/// What the user registry says of a shielded address the application was
+/// handed: pasted, scanned, or kept in an address book.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RegisteredAddress {
+    /// The address's account has no record: it can only be taken as given.
+    NotRegistered,
+    /// The record publishes the address's keys.
+    Current,
+    /// The record publishes other keys: the address is stale or damaged, and
+    /// a payment to it may be lost. `current` is the address the record
+    /// publishes now.
+    Replaced { current: String },
+}
+
+impl From<spr_wallet::RegisteredAddress> for RegisteredAddress {
+    fn from(status: spr_wallet::RegisteredAddress) -> Self {
+        match status {
+            spr_wallet::RegisteredAddress::NotRegistered => Self::NotRegistered,
+            spr_wallet::RegisteredAddress::Current => Self::Current,
+            spr_wallet::RegisteredAddress::Replaced { current } => Self::Replaced {
+                current: current.to_string(),
+            },
+        }
+    }
+}
+
+pub(crate) fn parse_shielded_address(
+    value: String,
+) -> Result<spr_wallet::ShieldedAddress, WalletError> {
+    value
+        .parse()
+        .map_err(|_| WalletError::InvalidShieldedAddress { value })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransactionSignature {
     pub signer: String,
@@ -333,9 +367,7 @@ impl TryFrom<Payment> for spr_wallet::Payment {
                 amount,
             },
             Payment::Shielded { recipient, amount } => Self::Shielded {
-                recipient: recipient
-                    .parse()
-                    .map_err(|_| WalletError::InvalidShieldedAddress { value: recipient })?,
+                recipient: parse_shielded_address(recipient)?,
                 amount,
             },
             Payment::Public { recipient, amount } => Self::Public {

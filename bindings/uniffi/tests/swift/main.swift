@@ -26,7 +26,9 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
         lock.withLock { asked.append(method) }
         if fails { throw TransportError.Failed(reason: "connection refused", status: nil) }
         let result: Any
-        if request.url.hasPrefix("https://indexer.example/") {
+        if request.url.hasPrefix("https://indexer.example/"), method == "getUserRecords" {
+            result = ["context": ["blockTime": 0, "slot": 5], "records": [NSNull()]]
+        } else if request.url.hasPrefix("https://indexer.example/") {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
@@ -234,6 +236,17 @@ do {
     check(false, "a Solana address is not a shielded address")
 } catch WalletError.InvalidShieldedAddress(let value) {
     check(value == stranger, "a malformed shielded address is refused, with the address")
+}
+
+// An address the application was handed is checked against the registry
+// before it is paid. Nobody registered this one.
+let handed = try await wallet.checkShieldedAddress(address: wallet.shieldedAddress())
+check(handed == .notRegistered, "a handed shielded address is checked against the registry")
+do {
+    _ = try await wallet.checkShieldedAddress(address: stranger)
+    check(false, "a Solana address cannot be checked as a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is not checked")
 }
 
 let saved = try await wallet.exportKeys()

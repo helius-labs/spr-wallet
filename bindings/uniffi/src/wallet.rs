@@ -254,6 +254,28 @@ impl SprWallet {
         self.call(|wallet| Ok(wallet.scan()?.into())).await
     }
 
+    /// The checkpoint the last scan left, to keep between launches. `None`
+    /// before a scan has left one.
+    pub async fn export_checkpoint(
+        &self,
+    ) -> Result<Option<crate::types::ScanCheckpoint>, WalletError> {
+        self.call(|wallet| Ok(wallet.export_checkpoint().map(Into::into)))
+            .await
+    }
+
+    /// Take the `bytes` of a checkpoint exported earlier, so the next scan
+    /// resumes from it. `true` when the wallet now holds it, `false` when it
+    /// already holds one at least as far along. Bytes that are malformed, of
+    /// another version or of other keys fail with `InvalidScanCheckpoint`
+    /// and change nothing: the next scan reads the whole history.
+    ///
+    /// A checkpoint is of one cluster and does not say which: keep one per
+    /// cluster, and restore only bytes the application stored itself.
+    pub async fn restore_checkpoint(&self, checkpoint: Vec<u8>) -> Result<bool, WalletError> {
+        self.call(move |wallet| Ok(wallet.restore_checkpoint(&checkpoint)?))
+            .await
+    }
+
     pub async fn prepare_registration(
         &self,
         enable_merging: bool,

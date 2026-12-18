@@ -14,6 +14,7 @@ The library holds no Solana signing key, signs nothing, and proves nothing local
 ## What it exports
 
 - `SprWallet`: `open`, `open_with_keys`, `discard`, `shielded_address`, `export_keys`,
+  `export_checkpoint`, `restore_checkpoint`,
   `registration_status`, `scan`, `prepare_registration`, `prepare_merging`,
   `prepare_deposit`, `prepare_spend`, `prepare_merge`, `submit`, `signed_transaction`,
   `reconcile`, `reconcile_external`, `reconcile_signature`, `cancel`.
@@ -38,6 +39,22 @@ let wallet = try await SprWallet.open(
 )
 let scan = try await wallet.scan() // balances, activity and spendable UTXOs
 ```
+
+## Keeping a scan between launches
+
+The first scan of a wallet reads its account's whole history. After a scan,
+`exportCheckpoint()` gives what it learned as bytes for the application to store, and
+`restoreCheckpoint(checkpoint:)` hands them to the same account opened later, whose
+scans then ask only for what came since.
+
+- **Store the bytes as a secret.** They hold no key, and they name the account's
+  transactions, which is what its viewing key reveals.
+- **Write them again when `transactions` changes**, not on every scan: `through`
+  moves each time.
+- **One per cluster.** A checkpoint does not say which cluster it read.
+- **A refused checkpoint costs one full scan.** Bytes of another version or of other
+  keys fail with `InvalidScanCheckpoint` and the wallet reads everything, which is
+  always right.
 
 ## Transactions
 

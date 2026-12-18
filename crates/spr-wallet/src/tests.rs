@@ -1049,6 +1049,17 @@ fn deposit_takes_a_sponsor_another_depositor_and_several_assets() {
     let built_accounts: Vec<Pubkey> = deposit.accounts.iter().map(|meta| meta.pubkey).collect();
     assert_eq!(compiled_accounts, built_accounts);
 
+    // The outputs are the SDK's: each is tagged with the recipient's signing
+    // key, as every client's deposit is, and owned by this wallet's address.
+    let data = spr_interface::instruction::DepositIxData::deserialize(&deposit.data[1..]).unwrap();
+    let address = wallet.shielded_address();
+    assert_eq!(data.deposits.len(), 2);
+    for output in &data.deposits {
+        assert_eq!(output.view_tag, address.confidential_view_tag().unwrap());
+        assert_eq!(output.owner, address.owner_hash().unwrap());
+    }
+    assert_eq!(compiled.data, deposit.data);
+
     // A mint the pool has not registered: the depositor creates its
     // interface, and it is the depositor the protocol's rule is asked about.
     let new_mint = Pubkey::new_unique();

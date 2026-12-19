@@ -6,6 +6,7 @@
 import dev.helius.spr.DepositAmount
 import dev.helius.spr.Operation
 import dev.helius.spr.Payment
+import dev.helius.spr.RegisteredAddress
 import dev.helius.spr.RegistrationStatus
 import dev.helius.spr.SprTransport
 import dev.helius.spr.SprWallet
@@ -41,6 +42,8 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
         if (fails) throw TransportException.Failed("connection refused", null)
         val id = Regex("\"id\":(\"[^\"]*\"|\\d+)").find(call)?.groupValues?.get(1) ?: "0"
         val result = when {
+            request.url.startsWith("https://indexer.example/") && method == "getUserRecords" ->
+                """{"context":{"blockTime":0,"slot":5},"records":[null]}"""
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
@@ -233,6 +236,37 @@ fun main() = runBlocking {
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
         check(failure.recipient == stranger, "an unregistered recipient is refused before anything is proved")
+    }
+
+    // A shielded address is paid as given, without the registry: the spend
+    // gets as far as this wallet's own balance, which is empty.
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(wallet.shieldedAddress(), 1uL)), null, null, null)
+        check(false, "an empty wallet pays nobody")
+    } catch (failure: WalletException.InsufficientPrivateBalance) {
+        check(
+            failure.requested == 1uL && failure.available == 0uL,
+            "a shielded address is a recipient the registry is not asked about",
+        )
+    }
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(stranger, 1uL)), null, null, null)
+        check(false, "a Solana address is not a shielded address")
+    } catch (failure: WalletException.InvalidShieldedAddress) {
+        check(failure.value == stranger, "a malformed shielded address is refused, with the address")
+    }
+
+    // An address the application was handed is checked against the registry
+    // before it is paid. Nobody registered this one.
+    check(
+        wallet.checkShieldedAddress(wallet.shieldedAddress()) == RegisteredAddress.NotRegistered,
+        "a handed shielded address is checked against the registry",
+    )
+    try {
+        wallet.checkShieldedAddress(stranger)
+        check(false, "a Solana address cannot be checked as a shielded address")
+    } catch (failure: WalletException.InvalidShieldedAddress) {
+        check(failure.value == stranger, "a malformed shielded address is not checked")
     }
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))

@@ -1362,6 +1362,137 @@ fn prepare_spend_validates_payments_and_verifies_recipient_across_rpc_and_indexe
 }
 
 #[test]
+fn a_shielded_address_is_paid_as_given_without_the_registry() {
+    let signer = Keypair::new();
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let address = open_wallet(&recipient, &backend).shielded_address();
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 5_000, 1, 2);
+    let proved = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&proved);
+    backend.state().prover_hook = Some(Arc::new(move |request| {
+        if request.url.contains("/prove/") {
+            *counter.lock().unwrap() += 1;
+        }
+        Ok(invalid_proof_response(request))
+    }));
+    let pay = |payment: Payment| wallet.prepare_spend(None, vec![payment], None, None);
+    let by_account = Payment::Private {
+        recipient: recipient.pubkey(),
+        amount: 1_000,
+    };
+    let by_address = Payment::Shielded {
+        recipient: address,
+        amount: 1_000,
+    };
+    assert_eq!(by_address.recipient(), None);
+    assert_eq!(by_address.amount(), 1_000);
+
+    // The account is not registered: it cannot be paid by its account, and
+    // nothing is proved for it.
+    assert_eq!(
+        pay(by_account.clone()).err(),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: recipient.pubkey()
+        })
+    );
+    assert_eq!(*proved.lock().unwrap(), 0);
+
+    // Its shielded address is paid as given: the spend is built and reaches
+    // the prover, whose proof this harness cannot make valid.
+    assert_eq!(
+        pay(by_address.clone()).err(),
+        Some(WalletError::ProofInvalid)
+    );
+    assert_eq!(*proved.lock().unwrap(), 1);
+    assert_eq!(wallet.scan().unwrap().balances()[0].reserved, 0);
+
+    // A registry whose two readings disagree stops a payment by account,
+    // and has no say in one by address.
+    register_user(&backend, recipient.pubkey(), &address, false, false);
+    assert_eq!(
+        pay(by_account).err(),
+        Some(WalletError::RecipientKeysMismatch {
+            recipient: recipient.pubkey()
+        })
+    );
+    assert_eq!(pay(by_address).err(), Some(WalletError::ProofInvalid));
+    assert_eq!(*proved.lock().unwrap(), 2);
+
+    // An address counts as a private output, as an account's does.
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Shielded {
+                    recipient: address,
+                    amount: 0,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::AmountZero)
+    );
+}
+
+#[test]
+fn a_handed_shielded_address_is_checked_against_the_registry_on_both_servers() {
+    use crate::RegisteredAddress;
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&Keypair::new(), &backend);
+    let address = open_wallet(&recipient, &backend).shielded_address();
+    let owner = recipient.pubkey();
+    let mismatch = Err(WalletError::RecipientKeysMismatch { recipient: owner });
+
+    // Nobody registered the account: there is nothing to compare with.
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+
+    // The record publishes the address's keys.
+    register_user(&backend, owner, &address, false, true);
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::Current)
+    );
+
+    // An address kept from before the owner rotated its viewing key: the
+    // check names the one the record publishes now, for the same account.
+    let stale = ShieldedAddress {
+        viewing_pubkey: wallet.shielded_address().viewing_pubkey,
+        ..address
+    };
+    assert_eq!(
+        wallet.check_shielded_address(&stale),
+        Ok(RegisteredAddress::Replaced { current: address })
+    );
+
+    // The indexer holds other keys than the RPC: neither answer is given,
+    // for the address that matches the RPC or for the one that does not.
+    register_user(&backend, owner, &address, false, false);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    assert_eq!(wallet.check_shielded_address(&stale), mismatch);
+
+    // A record only one of them has is no answer either.
+    backend.state().user_records.insert(owner, None);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    let (record, _) = user_record_pda(&owner);
+    let kept = backend.state().accounts.remove(&record).unwrap();
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+    backend.state().accounts.insert(record, kept);
+    register_user(&backend, owner, &address, false, true);
+    backend.state().accounts.remove(&record);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+}
+
+#[test]
 fn prepare_spend_rejects_invalid_proof_and_releases_reserved_inputs() {
     let signer = Keypair::new();
     let recipient = Keypair::new();
@@ -2307,8 +2438,13 @@ fn unattested_spend_between_v1_and_v2_size_boundaries_reaches_prover() {
     let mut settlements = Vec::new();
     for payment in &payments {
         settlements.push(
-            tx.withdraw_to(SOL_MINT, payment.amount(), payment.recipient(), None)
-                .unwrap(),
+            tx.withdraw_to(
+                SOL_MINT,
+                payment.amount(),
+                payment.recipient().unwrap(),
+                None,
+            )
+            .unwrap(),
         );
     }
     let signed = spr_client::SignedPrivateTransaction {

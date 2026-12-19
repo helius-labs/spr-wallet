@@ -5,7 +5,7 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{BlockingIndexer, BlockingRpc, UnsignedMessage};
-use spr_keypair::PublicKey;
+use spr_keypair::{PublicKey, ShieldedAddress};
 
 use crate::{asset::AssetCache, checkpoint::ScanCheckpoint, error::WalletError, wallet::Wallet};
 
@@ -21,20 +21,41 @@ pub struct PendingId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Payment {
-    Private { recipient: Pubkey, amount: u64 },
-    Public { recipient: Pubkey, amount: u64 },
+    /// A private payment to the shielded address the user registry publishes
+    /// for the account `recipient`.
+    Private {
+        recipient: Pubkey,
+        amount: u64,
+    },
+    /// A private payment to a shielded address taken as given: pasted,
+    /// scanned, or kept in an address book. The user registry is not asked,
+    /// so the address's account needs no registration, and nothing here
+    /// checks that the address is still the one its owner reads.
+    Shielded {
+        recipient: ShieldedAddress,
+        amount: u64,
+    },
+    Public {
+        recipient: Pubkey,
+        amount: u64,
+    },
 }
 
 impl Payment {
-    pub fn recipient(&self) -> Pubkey {
+    /// The Solana account the payment names. A shielded address is paid
+    /// whole and names none.
+    pub fn recipient(&self) -> Option<Pubkey> {
         match *self {
-            Self::Private { recipient, .. } | Self::Public { recipient, .. } => recipient,
+            Self::Private { recipient, .. } | Self::Public { recipient, .. } => Some(recipient),
+            Self::Shielded { .. } => None,
         }
     }
 
     pub fn amount(&self) -> u64 {
         match *self {
-            Self::Private { amount, .. } | Self::Public { amount, .. } => amount,
+            Self::Private { amount, .. }
+            | Self::Shielded { amount, .. }
+            | Self::Public { amount, .. } => amount,
         }
     }
 }

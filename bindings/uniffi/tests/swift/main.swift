@@ -26,7 +26,9 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
         lock.withLock { asked.append(method) }
         if fails { throw TransportError.Failed(reason: "connection refused", status: nil) }
         let result: Any
-        if request.url.hasPrefix("https://indexer.example/") {
+        if request.url.hasPrefix("https://indexer.example/"), method == "getUserRecords" {
+            result = ["context": ["blockTime": 0, "slot": 5], "records": [NSNull()]]
+        } else if request.url.hasPrefix("https://indexer.example/") {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
@@ -255,6 +257,42 @@ do {
     check(false, "an unregistered recipient is refused")
 } catch WalletError.RecipientNotRegistered(let recipient) {
     check(recipient == stranger, "an unregistered recipient is refused before anything is proved")
+}
+
+// A shielded address is paid as given, without the registry: the spend gets
+// as far as this wallet's own balance, which is empty.
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: wallet.shieldedAddress(), amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "an empty wallet pays nobody")
+} catch WalletError.InsufficientPrivateBalance(let requested, let available) {
+    check(requested == 1 && available == 0, "a shielded address is a recipient the registry is not asked about")
+}
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: stranger, amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "a Solana address is not a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is refused, with the address")
+}
+
+// An address the application was handed is checked against the registry
+// before it is paid. Nobody registered this one.
+let handed = try await wallet.checkShieldedAddress(address: wallet.shieldedAddress())
+check(handed == .notRegistered, "a handed shielded address is checked against the registry")
+do {
+    _ = try await wallet.checkShieldedAddress(address: stranger)
+    check(false, "a Solana address cannot be checked as a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is not checked")
 }
 
 let saved = try await wallet.exportKeys()

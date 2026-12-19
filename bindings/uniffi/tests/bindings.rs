@@ -545,6 +545,96 @@ fn deposit_can_be_cancelled_or_signed_externally_and_reconciled() {
 }
 
 #[test]
+fn a_shielded_address_is_paid_without_asking_the_registry() {
+    let transport = Transport::empty();
+    let wallet = open(&Keypair::new(), Arc::clone(&transport)).unwrap();
+    let stranger = Keypair::new();
+    let address = open(&stranger, Transport::empty())
+        .unwrap()
+        .shielded_address();
+    use spr_uniffi::Payment;
+    let pay = |payment: Payment| {
+        block_on(wallet.prepare_spend(vec![payment], None, None, None))
+            .map(|_| ())
+            .err()
+    };
+
+    // Nobody registered the stranger: its account cannot be paid.
+    assert_eq!(
+        pay(Payment::Private {
+            recipient: stranger.pubkey().to_string(),
+            amount: 1,
+        }),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: stranger.pubkey().to_string()
+        })
+    );
+
+    // Its shielded address is taken as given, so the spend gets as far as
+    // this wallet's own balance, which is empty.
+    assert_eq!(
+        pay(Payment::Shielded {
+            recipient: address,
+            amount: 1,
+        }),
+        Some(WalletError::InsufficientPrivateBalance {
+            requested: 1,
+            available: 0,
+        })
+    );
+
+    // A Solana address is not a shielded one.
+    let account = stranger.pubkey().to_string();
+    assert_eq!(
+        pay(Payment::Shielded {
+            recipient: account.clone(),
+            amount: 1,
+        }),
+        Some(WalletError::InvalidShieldedAddress {
+            value: account.clone()
+        })
+    );
+    assert_eq!(
+        block_on(wallet.check_shielded_address(account.clone())),
+        Err(WalletError::InvalidShieldedAddress { value: account })
+    );
+}
+
+#[test]
+fn a_handed_shielded_address_is_checked_before_it_is_paid() {
+    use spr_uniffi::RegisteredAddress;
+    let transport = Transport::empty();
+    let wallet = open(&Keypair::new(), Arc::clone(&transport)).unwrap();
+    let stranger = Keypair::new();
+    let theirs = open(&stranger, Transport::empty()).unwrap();
+    let address = theirs.shielded_address();
+
+    // Neither the RPC nor the indexer has a record of the account.
+    assert_eq!(
+        block_on(wallet.check_shielded_address(address.clone())),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+    assert!(transport
+        .methods(true)
+        .contains(&"getUserRecords".to_string()));
+
+    // The RPC has one and the indexer does not: neither is believed.
+    let keys = block_on(theirs.export_keys()).unwrap();
+    *transport.account.lock().unwrap() = Some(user_record(
+        &stranger,
+        &keys.nullifier_public_key,
+        &keys.viewing_public_key,
+        false,
+    ));
+    assert_eq!(
+        block_on(wallet.check_shielded_address(address)),
+        Err(WalletError::RecipientKeysMismatch {
+            recipient: stranger.pubkey().to_string()
+        })
+    );
+}
+
+#[test]
 fn wallet_keys_debug_redacts_private_fields() {
     let keys = spr_uniffi::WalletKeys {
         owner: Keypair::new().pubkey().to_string(),

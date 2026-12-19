@@ -297,6 +297,11 @@ impl From<&spr_wallet::Payment> for Payment {
                 recipient: recipient.to_string(),
                 amount,
             },
+            // Not reachable through this binding, which pays accounts only.
+            spr_wallet::Payment::Shielded { recipient, amount } => Self::Private {
+                recipient: recipient.to_string(),
+                amount,
+            },
             spr_wallet::Payment::Public { recipient, amount } => Self::Public {
                 recipient: recipient.to_string(),
                 amount,

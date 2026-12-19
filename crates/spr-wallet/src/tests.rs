@@ -11,6 +11,7 @@ use solana_account::Account;
 use solana_hash::Hash;
 use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_keypair::Keypair;
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
@@ -28,8 +29,8 @@ use spr_client::{
         GetUserRecordsResponse, HistoryFilters, IndexedShieldedTransaction, MerkleContext,
         MerkleProof, NonInclusionProof, PaginationToken, TransactionEvents, TransactionOutputs,
     },
-    ClientError, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, ProofDataSource,
-    ProverClient, Rpc, SprClient, UnsignedMessage, WitnessReader,
+    AddressSignature, ClientError, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig,
+    ProofDataSource, ProverClient, Rpc, SprClient, UnsignedMessage, WitnessReader,
 };
 use spr_interface::{
     error::ShieldedPoolError,
@@ -82,6 +83,16 @@ struct MockState {
     send_results: VecDeque<SendBehavior>,
     sent_transactions: Vec<VersionedTransaction>,
     history_statuses: HashMap<Signature, VecDeque<Result<Option<TransactionStatus>, String>>>,
+    /// The transactions that name an address, newest first.
+    address_history: HashMap<Pubkey, Vec<AddressSignature>>,
+    transaction_messages: HashMap<Signature, VersionedMessage>,
+    /// The slot the node that lists an address's transactions has reached,
+    /// when it lags behind `slot`.
+    history_node_slot: Option<u64>,
+    /// The slot each listing was required to have reached.
+    history_required: Vec<Option<u64>>,
+    /// Every transaction whose message was asked for.
+    message_reads: Vec<Signature>,
     prover_hook: Option<ProverHook>,
 }
 
@@ -229,6 +240,45 @@ impl Rpc for MockBackend {
             }
         }
         Ok(out)
+    }
+
+    fn get_signatures_for_address(
+        &self,
+        address: Pubkey,
+        before: Option<Signature>,
+        limit: usize,
+        min_context_slot: Option<u64>,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        let mut state = self.state();
+        state.history_required.push(min_context_slot);
+        let reached = state.history_node_slot.unwrap_or(state.slot);
+        if min_context_slot.is_some_and(|required| required > reached) {
+            return Err(ClientError::Rpc(
+                "Minimum context slot has not been reached".into(),
+            ));
+        }
+        let listed = state
+            .address_history
+            .get(&address)
+            .cloned()
+            .unwrap_or_default();
+        let from = match before {
+            Some(before) => listed
+                .iter()
+                .position(|entry| entry.signature == before)
+                .map_or(listed.len(), |at| at + 1),
+            None => 0,
+        };
+        Ok(listed[from..].iter().take(limit).copied().collect())
+    }
+
+    fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        let mut state = self.state();
+        state.message_reads.push(signature);
+        Ok(state.transaction_messages.get(&signature).cloned())
     }
 
     fn get_encrypted_utxos_by_tags(
@@ -787,7 +837,31 @@ fn prepare_reserved_tx(
     .unwrap();
     let mut state = wallet.state();
     let id = state.begin_preparing(wallet.id, spends);
-    state.finish_preparing(id, operation, unsigned)
+    state.finish_preparing(id, operation, unsigned, SLOT)
+}
+
+/// Puts a transaction on chain as the fee payer sent it: under `signature`,
+/// newest in the history of `address`.
+fn land(
+    backend: &MockBackend,
+    address: Pubkey,
+    signature: Signature,
+    slot: u64,
+    message: &VersionedMessage,
+    failed: bool,
+) {
+    let mut state = backend.state();
+    state.address_history.entry(address).or_default().insert(
+        0,
+        AddressSignature {
+            signature,
+            slot,
+            failed,
+        },
+    );
+    state
+        .transaction_messages
+        .insert(signature, message.clone());
 }
 
 fn solana_rpc_tx_error(chain_err: ChainError) -> ClientError {
@@ -3598,6 +3672,298 @@ fn pending_enumeration_and_journal_survive_process_restart() {
     let remaining = restored_wallet.pending_transactions();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, restored_ids[1]);
+}
+
+#[test]
+fn abandon_reads_the_fate_of_a_handed_out_transaction_from_the_chain() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let depositor = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let expired = LAST_VALID_BLOCK_HEIGHT + 1;
+    // A deposit of another account's funds with a sponsor paying, signed by
+    // the depositor and handed out: the sponsor's signature is its id.
+    let hand_out_deposit = |wallet: &TestWallet, amount: u64| {
+        let pending = wallet
+            .prepare_deposit(
+                deposit_of(None, amount),
+                Some(depositor.pubkey()),
+                Some(sponsor.pubkey()),
+                None,
+            )
+            .unwrap();
+        let signature = depositor.sign_message(&pending.message_bytes());
+        wallet
+            .signed_transaction(pending.id(), &[(depositor.pubkey(), signature)])
+            .unwrap();
+        pending
+    };
+
+    // 1) A deposit the sponsor never sent. Nothing is asked of the chain
+    // while it can still land; once it cannot, it is looked for among the
+    // depositor's transactions, on a node held to the slot read then, and it
+    // is not there.
+    let unsent = hand_out_deposit(&wallet, 500);
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT;
+    assert!(matches!(
+        wallet.abandon(unsent.id()),
+        Err(WalletError::PendingNotExpired { .. })
+    ));
+    assert!(backend.state().history_required.is_empty());
+    backend.state().block_height = expired;
+    assert_eq!(wallet.abandon(unsent.id()), Ok(None));
+    assert_eq!(backend.state().history_required, [Some(SLOT)]);
+    assert!(wallet.pending_transactions().is_empty());
+
+    // 2) A deposit the sponsor sent, whose answer never came back. Beside it
+    // in the depositor's history: a transaction from before this one was
+    // prepared, and another one after.
+    backend.state().block_height = 1;
+    let sent = hand_out_deposit(&wallet, 700);
+    hand_out_deposit(&wallet, 701);
+    let unrelated = wallet
+        .prepare_deposit(deposit_of(None, 702), Some(depositor.pubkey()), None, None)
+        .unwrap();
+    wallet.cancel(unrelated.id()).unwrap();
+    let other_message = unrelated.message().clone();
+    let (earlier, later, landed_as) = (
+        Signature::from([1; 64]),
+        Signature::from([2; 64]),
+        Signature::from([3; 64]),
+    );
+    land(
+        &backend,
+        depositor.pubkey(),
+        earlier,
+        SLOT - 1,
+        sent.message(),
+        false,
+    );
+    land(
+        &backend,
+        depositor.pubkey(),
+        landed_as,
+        SLOT + 2,
+        sent.message(),
+        false,
+    );
+    land(
+        &backend,
+        depositor.pubkey(),
+        later,
+        SLOT + 3,
+        &other_message,
+        false,
+    );
+    backend.state().slot = SLOT + 5;
+    backend.state().block_height = expired;
+    backend.state().message_reads.clear();
+
+    // The journal carries what the search needs: a wallet opened later finds
+    // the transaction as well.
+    let reopened = open_wallet(&signer, &backend);
+    let restored = reopened.restore_pending(&wallet.export_pending()).unwrap();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(
+        reopened.abandon(restored[0]),
+        Ok(Some(TransactionOutcome::PendingIndexing {
+            signature: landed_as,
+            slot: SLOT + 2,
+        }))
+    );
+    // Read oldest first and only from the slot it was prepared at: the
+    // earlier transaction is not asked for, and the later one is not reached.
+    assert_eq!(backend.state().message_reads, [landed_as]);
+    // It is now a confirmed transaction like any other, settled once indexed.
+    assert_eq!(
+        reopened.pending_transactions()[0].status,
+        PendingStatus::Confirmed {
+            signature: landed_as,
+            slot: SLOT + 2,
+        }
+    );
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(landed_as, indexed_response(SLOT + 5, SLOT + 2, landed_as));
+    assert_eq!(
+        reopened.reconcile(restored[0]),
+        Ok(TransactionOutcome::Indexed {
+            signature: landed_as,
+            slot: SLOT + 2,
+        })
+    );
+    // The second deposit, which nobody sent, is told apart from the first.
+    assert_eq!(reopened.abandon(restored[1]), Ok(None));
+    assert!(reopened.pending_transactions().is_empty());
+
+    // 3) A node that lags behind the slot read at expiry is not believed: the
+    // call fails and the transaction is kept, until a node that has reached
+    // it answers.
+    backend.state().history_node_slot = Some(SLOT + 4);
+    assert!(matches!(
+        wallet.abandon(sent.id()),
+        Err(WalletError::Client { .. })
+    ));
+    assert_eq!(wallet.pending_transactions().len(), 2);
+    backend.state().history_node_slot = None;
+
+    // A transaction the RPC lists and cannot serve is no answer either.
+    let unreadable = Signature::from([4; 64]);
+    backend
+        .state()
+        .address_history
+        .entry(depositor.pubkey())
+        .or_default()
+        .push(AddressSignature {
+            signature: unreadable,
+            slot: SLOT,
+            failed: false,
+        });
+    assert!(matches!(
+        wallet.abandon(sent.id()),
+        Err(WalletError::Client { .. })
+    ));
+    assert_eq!(wallet.pending_transactions().len(), 2);
+    backend
+        .state()
+        .address_history
+        .get_mut(&depositor.pubkey())
+        .unwrap()
+        .pop();
+    assert!(matches!(
+        wallet.abandon(sent.id()),
+        Ok(Some(TransactionOutcome::Indexed { signature, .. })) if signature == landed_as
+    ));
+
+    // 4) A registration reserves nothing and is no pool transaction: found,
+    // it is confirmed and done.
+    let stranger = Keypair::new();
+    let registering = open_wallet(&stranger, &backend);
+    backend.state().block_height = 1;
+    let registration = registering
+        .prepare_registration(true, Some(sponsor.pubkey()), None)
+        .unwrap()
+        .unwrap();
+    let signature = stranger.sign_message(&registration.message_bytes());
+    registering
+        .signed_transaction(registration.id(), &[(stranger.pubkey(), signature)])
+        .unwrap();
+    let registered_as = Signature::from([5; 64]);
+    land(
+        &backend,
+        stranger.pubkey(),
+        registered_as,
+        SLOT + 6,
+        registration.message(),
+        false,
+    );
+    backend.state().slot = SLOT + 7;
+    backend.state().block_height = expired;
+    assert_eq!(
+        registering.abandon(registration.id()),
+        Ok(Some(TransactionOutcome::Confirmed {
+            signature: registered_as,
+            slot: SLOT + 6,
+        }))
+    );
+    assert!(registering.pending_transactions().is_empty());
+
+    // 5) A merging opt-in that was included and failed changed nothing.
+    register_user(
+        &backend,
+        stranger.pubkey(),
+        &registering.shielded_address(),
+        false,
+        true,
+    );
+    backend.state().block_height = 1;
+    let opt_in = registering
+        .prepare_merging(true, Some(sponsor.pubkey()), None)
+        .unwrap()
+        .unwrap();
+    let signature = stranger.sign_message(&opt_in.message_bytes());
+    registering
+        .signed_transaction(opt_in.id(), &[(stranger.pubkey(), signature)])
+        .unwrap();
+    land(
+        &backend,
+        stranger.pubkey(),
+        Signature::from([6; 64]),
+        SLOT + 8,
+        opt_in.message(),
+        true,
+    );
+    backend.state().slot = SLOT + 9;
+    backend.state().block_height = expired;
+    assert_eq!(registering.abandon(opt_in.id()), Ok(None));
+    assert!(registering.pending_transactions().is_empty());
+}
+
+#[test]
+fn a_handed_out_transaction_is_found_past_the_first_page_of_a_busy_address() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let pending = wallet
+        .prepare_deposit(deposit_of(None, 900), None, Some(sponsor.pubkey()), None)
+        .unwrap();
+    let signature = signer.sign_message(&pending.message_bytes());
+    wallet
+        .signed_transaction(pending.id(), &[(signer.pubkey(), signature)])
+        .unwrap();
+
+    // The account made 1,499 other transactions since, and many before.
+    let other = wallet
+        .prepare_deposit(deposit_of(None, 901), None, Some(sponsor.pubkey()), None)
+        .unwrap();
+    let numbered = |n: u32| {
+        let mut bytes = [9u8; 64];
+        bytes[..4].copy_from_slice(&n.to_le_bytes());
+        Signature::from(bytes)
+    };
+    for n in 0..300 {
+        land(
+            &backend,
+            signer.pubkey(),
+            numbered(n),
+            SLOT - 1,
+            other.message(),
+            false,
+        );
+    }
+    let landed_as = Signature::from([8; 64]);
+    land(
+        &backend,
+        signer.pubkey(),
+        landed_as,
+        SLOT + 1,
+        pending.message(),
+        false,
+    );
+    for n in 300..1_799 {
+        land(
+            &backend,
+            signer.pubkey(),
+            numbered(n),
+            SLOT + 2,
+            other.message(),
+            false,
+        );
+    }
+    backend.state().slot = SLOT + 3;
+    backend.state().block_height = LAST_VALID_BLOCK_HEIGHT + 1;
+
+    assert!(matches!(
+        wallet.abandon(pending.id()),
+        Ok(Some(TransactionOutcome::PendingIndexing { signature, .. })) if signature == landed_as
+    ));
+    // Two pages were listed, the second reaching below the slot it was
+    // prepared at, and its message was the first one read.
+    assert_eq!(backend.state().history_required.len(), 2);
+    assert_eq!(backend.state().message_reads, [landed_as]);
 }
 
 #[test]

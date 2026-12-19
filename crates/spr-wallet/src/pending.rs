@@ -4,6 +4,7 @@ use std::{
     str::FromStr,
 };
 
+use sha2::{Digest, Sha256};
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
@@ -19,6 +20,11 @@ use crate::{
 
 const JOURNAL_MAGIC: [u8; 4] = *b"SPRJ";
 const JOURNAL_VERSION: u8 = 1;
+/// The SHA-256 of the payload, kept before it. A journal that was damaged
+/// where it was stored and still decodes would restore another signature or
+/// other reservations than the wallet held; with the digest it is refused.
+/// It catches damage, not a party that rewrites the bytes and recomputes it.
+const JOURNAL_DIGEST_LEN: usize = 32;
 const MAX_JOURNAL_BYTES: usize = 1024 * 1024;
 
 /// Opaque wallet-local identifier for a pending transaction.
@@ -594,9 +600,11 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             entries: items.into_iter().map(|(_, entry)| entry).collect(),
         };
         let payload = wincode::serialize(&journal).expect("journal serialization is infallible");
-        let mut out = Vec::with_capacity(JOURNAL_MAGIC.len() + 1 + payload.len());
+        let mut out =
+            Vec::with_capacity(JOURNAL_MAGIC.len() + 1 + JOURNAL_DIGEST_LEN + payload.len());
         out.extend_from_slice(&JOURNAL_MAGIC);
         out.push(JOURNAL_VERSION);
+        out.extend_from_slice(&Sha256::digest(&payload));
         out.extend_from_slice(&payload);
         out
     }
@@ -609,7 +617,8 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     /// atomically before inserting anything. Returns the newly assigned
     /// session [`PendingId`]s in journal order.
     pub fn restore_pending(&self, bytes: &[u8]) -> Result<Vec<PendingId>, WalletError> {
-        if bytes.len() > MAX_JOURNAL_BYTES || bytes.len() < JOURNAL_MAGIC.len() + 1 {
+        let header = JOURNAL_MAGIC.len() + 1;
+        if bytes.len() > MAX_JOURNAL_BYTES || bytes.len() < header + JOURNAL_DIGEST_LEN {
             return Err(WalletError::InvalidPendingJournal);
         }
         if bytes[..JOURNAL_MAGIC.len()] != JOURNAL_MAGIC
@@ -617,7 +626,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         {
             return Err(WalletError::InvalidPendingJournal);
         }
-        let mut rest = &bytes[JOURNAL_MAGIC.len() + 1..];
+        let (digest, mut rest) = bytes[header..].split_at(JOURNAL_DIGEST_LEN);
+        if digest != Sha256::digest(rest).as_slice() {
+            return Err(WalletError::InvalidPendingJournal);
+        }
         let journal = <JournalV1 as SchemaRead<'_, DefaultConfig>>::get(&mut rest)
             .map_err(|_| WalletError::InvalidPendingJournal)?;
         if !rest.is_empty() || journal.owner != self.owner.to_bytes() {

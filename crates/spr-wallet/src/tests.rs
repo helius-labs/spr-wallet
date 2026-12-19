@@ -3367,6 +3367,23 @@ fn a_journal_keeps_a_sponsored_deposit_and_a_payment_to_a_shielded_address() {
     );
     assert!(listed[0].reserved_nullifiers.is_empty());
     assert_eq!(listed[1].reserved_nullifiers, [nullifier]);
+
+    // A journal that changed where it was kept is refused, whichever bit
+    // changed, and restores nothing.
+    let fresh = open_wallet(&signer, &backend);
+    for at in 0..journal.len() {
+        for bit in 0..8 {
+            let mut changed = journal.clone();
+            changed[at] ^= 1 << bit;
+            assert_eq!(
+                fresh.restore_pending(&changed),
+                Err(WalletError::InvalidPendingJournal),
+                "byte {at} bit {bit}"
+            );
+        }
+    }
+    assert!(fresh.pending_transactions().is_empty());
+    assert_eq!(fresh.restore_pending(&journal).unwrap().len(), 2);
 }
 
 #[test]

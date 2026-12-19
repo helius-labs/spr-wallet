@@ -188,10 +188,12 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             extra.into_iter().collect(),
             budget,
         )?;
+        let prepared_slot = self.client.get_slot()?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Registration { enable_merging },
             unsigned,
+            prepared_slot,
         )))
     }
 
@@ -231,10 +233,12 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         );
         let payer = fee_payer.unwrap_or(self.owner);
         let unsigned = UnsignedMessage::compile(&payer, vec![instruction], blockhash, budget)?;
+        let prepared_slot = self.client.get_slot()?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Merging { enabled },
             unsigned,
+            prepared_slot,
         )))
     }
 
@@ -268,6 +272,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .deposit_message(&plan.request(self.keys.shielded_address()), payer)?;
         let budget = with_priority_fee(unsigned.compute_budget, priority_fee_lamports);
         let unsigned = recompile_message(unsigned, payer, Vec::new(), Vec::new(), budget)?;
+        let prepared_slot = self.client.get_slot()?;
         Ok(self.state().insert_prepared(
             self.id,
             Operation::Deposit {
@@ -276,6 +281,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 created_spl_interfaces: plan.created_spl_interfaces,
             },
             unsigned,
+            prepared_slot,
         ))
     }
 
@@ -470,6 +476,8 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         )?;
         check_v1_size(&unsigned.message)?;
 
+        // Read while the guard still holds: a failure here releases the inputs.
+        let prepared_slot = self.client.get_slot()?;
         let id = guard.disarm();
         Ok(self.state().finish_preparing(
             id,
@@ -479,6 +487,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 created_token_accounts: created,
             },
             unsigned,
+            prepared_slot,
         ))
     }
 
@@ -523,6 +532,8 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         })?;
         let unsigned = recompile_message(unsigned, payer, Vec::new(), Vec::new(), budget)?;
 
+        // Read while the guard still holds: a failure here releases the inputs.
+        let prepared_slot = self.client.get_slot()?;
         let id = guard.disarm();
         Ok(self.state().finish_preparing(
             id,
@@ -531,6 +542,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 amount,
             },
             unsigned,
+            prepared_slot,
         ))
     }
 

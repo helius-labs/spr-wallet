@@ -293,6 +293,7 @@ struct JournalEntryV1 {
     operation: JournalOperationV1,
     reserved_nullifiers: Vec<[u8; 32]>,
     last_valid_block_height: u64,
+    prepared_slot: u64,
     status: JournalStatusV1,
 }
 
@@ -365,6 +366,10 @@ pub(crate) struct PendingEntry {
     pub needs_indexing: bool,
     pub spends: Vec<[u8; 32]>,
     pub last_valid_block_height: u64,
+    /// A slot read once the transaction was built and before it was handed
+    /// out. It cannot be on chain before this slot, since nobody had signed
+    /// it: where a search for it among an address's transactions stops.
+    pub prepared_slot: u64,
     pub state: PendingState,
 }
 
@@ -444,9 +449,10 @@ impl WalletState {
         wallet: u64,
         operation: Operation,
         unsigned: UnsignedMessage,
+        prepared_slot: u64,
     ) -> PreparedTransaction {
         let id = self.begin_preparing(wallet, Vec::new());
-        self.finish_preparing(id, operation, unsigned)
+        self.finish_preparing(id, operation, unsigned, prepared_slot)
     }
 
     pub(crate) fn begin_preparing(&mut self, wallet: u64, spends: Vec<[u8; 32]>) -> PendingId {
@@ -462,6 +468,7 @@ impl WalletState {
                 needs_indexing: true,
                 spends,
                 last_valid_block_height: 0,
+                prepared_slot: 0,
                 state: PendingState::Preparing,
             },
         );
@@ -473,10 +480,12 @@ impl WalletState {
         id: PendingId,
         operation: Operation,
         unsigned: UnsignedMessage,
+        prepared_slot: u64,
     ) -> PreparedTransaction {
         let entry = self.pending.get_mut(&id).expect("preparing entry exists");
         entry.needs_indexing = operation.needs_indexing();
         entry.last_valid_block_height = unsigned.last_valid_block_height;
+        entry.prepared_slot = prepared_slot;
         entry.operation = Some(operation.clone());
         entry.state = PendingState::Prepared {
             message: unsigned.message.clone(),
@@ -589,6 +598,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                         operation: JournalOperationV1::from(operation),
                         reserved_nullifiers: entry.spends.clone(),
                         last_valid_block_height: entry.last_valid_block_height,
+                        prepared_slot: entry.prepared_slot,
                         status,
                     },
                 ))
@@ -928,6 +938,7 @@ fn validate_journal_entry(
         needs_indexing,
         spends: record.reserved_nullifiers,
         last_valid_block_height: record.last_valid_block_height,
+        prepared_slot: record.prepared_slot,
         state,
     })
 }

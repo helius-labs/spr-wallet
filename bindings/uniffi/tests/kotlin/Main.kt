@@ -48,6 +48,8 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
+            // No address has a transaction: one handed out is not on chain.
+            method == "getSignaturesForAddress" -> "[]"
             method == "getBlockHeight" -> blockHeight.toString()
             // Any 32 bytes in base58.
             method == "getLatestBlockhash" ->

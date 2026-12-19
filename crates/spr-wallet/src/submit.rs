@@ -1,12 +1,13 @@
 use std::{collections::HashSet, thread::sleep, time::Duration};
 
 use solana_commitment_config::CommitmentConfig;
+use solana_message::VersionedMessage;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::TransactionStatus;
 use spr_client::{
-    BlockingIndexer, BlockingRpc, ClientError, HistoryFilters, IndexerPollConfig, IndexerRpcConfig,
-    Rpc,
+    AddressSignature, BlockingIndexer, BlockingRpc, ClientError, HistoryFilters, IndexerPollConfig,
+    IndexerRpcConfig, Rpc,
 };
 
 use crate::{
@@ -225,13 +226,23 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     /// - Returns `Ok(Some(outcome))` when the transaction (or its reserved
     ///   nullifiers) landed on chain (settled if `outcome.is_final()`, still
     ///   held if `PendingIndexing`).
+    ///
+    /// An `External` transaction has no signature here to ask the RPC about:
+    /// its id is the fee payer's signature. Once it has expired it is looked
+    /// for by its message among its signer's transactions, so the answer is
+    /// read from the chain for every operation, a deposit, a registration or
+    /// a merging opt-in included, which reserve nothing a spent nullifier
+    /// could tell of. Found, it goes on as a submitted transaction does.
     /// - Returns `Err(_)` without releasing reservations if not yet expired,
     ///   in an invalid state, at `processed` commitment, or if RPC/indexer
     ///   checks fail.
     pub fn abandon(&self, id: PendingId) -> Result<Option<TransactionOutcome>, WalletError> {
         enum Snapshot {
             External {
+                message: VersionedMessage,
                 last_valid_block_height: u64,
+                prepared_slot: u64,
+                needs_indexing: bool,
                 spends: Vec<[u8; 32]>,
             },
             Submitted {
@@ -248,12 +259,15 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 .pending
                 .get(&id)
                 .ok_or(WalletError::UnknownPendingTransaction)?;
-            match entry.state {
-                PendingState::External { .. } => Snapshot::External {
+            match &entry.state {
+                PendingState::External { message } => Snapshot::External {
+                    message: message.clone(),
                     last_valid_block_height: entry.last_valid_block_height,
+                    prepared_slot: entry.prepared_slot,
+                    needs_indexing: entry.needs_indexing,
                     spends: entry.spends.clone(),
                 },
-                PendingState::Submitted { signature } => Snapshot::Submitted {
+                &PendingState::Submitted { signature } => Snapshot::Submitted {
                     signature,
                     last_valid_block_height: entry.last_valid_block_height,
                     needs_indexing: entry.needs_indexing,
@@ -279,7 +293,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
         match snapshot {
             Snapshot::External {
+                message,
                 last_valid_block_height,
+                prepared_slot,
+                needs_indexing,
                 spends,
             } => {
                 let current_block_height = self.client.get_block_height()?;
@@ -288,6 +305,36 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                         current_height: current_block_height,
                         last_valid_block_height,
                     });
+                }
+                // It can no longer land. Whether it did is read from the
+                // chain, since the wallet was never told: its id is the fee
+                // payer's signature, made after the wallet handed it out.
+                if let Some(landed) = self.find_handed_out(&message, prepared_slot)? {
+                    let mut state = self.state();
+                    let entry = state
+                        .pending
+                        .get_mut(&id)
+                        .ok_or(WalletError::UnknownPendingTransaction)?;
+                    if !matches!(entry.state, PendingState::External { .. }) {
+                        return Err(WalletError::InvalidPendingState(
+                            "transaction state changed concurrently while abandoning",
+                        ));
+                    }
+                    if landed.failed {
+                        // Included and failed: it changed nothing.
+                        state.settle(id);
+                        return Ok(None);
+                    }
+                    entry.state = PendingState::Submitted {
+                        signature: landed.signature,
+                    };
+                    drop(state);
+                    return Ok(Some(self.finish_confirmed(
+                        Some(id),
+                        landed.signature,
+                        landed.slot,
+                        needs_indexing,
+                    )?));
                 }
                 if !spends.is_empty() {
                     let caught_up = self.caught_up()?;
@@ -358,6 +405,69 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 }
             }
         }
+    }
+
+    /// Looks on chain for a transaction this wallet handed to another fee
+    /// payer, by its message: among the transactions of its own signer, from
+    /// the slot it was prepared at. `None` when it is not there.
+    ///
+    /// Called once the transaction can no longer land, so `None` means it
+    /// never did. The RPC is held to a slot read here, after that point: a
+    /// node that lags behind fails the call, where it would have answered
+    /// with a list the transaction is not in yet.
+    fn find_handed_out(
+        &self,
+        message: &VersionedMessage,
+        prepared_slot: u64,
+    ) -> Result<Option<AddressSignature>, WalletError> {
+        const PAGE: usize = 1_000;
+        // The fee payer may pay for many accounts' transactions; the signer
+        // beside it is this transaction's own.
+        let signers = signer_keys(message);
+        let address =
+            *signers
+                .get(1)
+                .or(signers.first())
+                .ok_or(WalletError::InvalidPendingState(
+                    "transaction names no signer",
+                ))?;
+        let reached = self.client.get_slot()?;
+
+        let mut since_prepared = Vec::new();
+        let mut before = None;
+        loop {
+            let page =
+                self.client
+                    .get_signatures_for_address(address, before, PAGE, Some(reached))?;
+            let Some(oldest) = page.last() else { break };
+            let more = page.len() >= PAGE && oldest.slot >= prepared_slot;
+            before = Some(oldest.signature);
+            since_prepared.extend(
+                page.into_iter()
+                    .filter(|listed| listed.slot >= prepared_slot),
+            );
+            if !more {
+                break;
+            }
+        }
+
+        // Oldest first: it landed soon after it was prepared, if at all.
+        let wanted = message.serialize();
+        for listed in since_prepared.into_iter().rev() {
+            let found = self
+                .client
+                .get_transaction_message(listed.signature)?
+                .ok_or_else(|| WalletError::Client {
+                    message: format!(
+                        "the RPC lists transaction {} and has no transaction under it",
+                        listed.signature
+                    ),
+                })?;
+            if found.serialize() == wanted {
+                return Ok(Some(listed));
+            }
+        }
+        Ok(None)
     }
 
     /// `Ok(None)` = not found in RPC history; `Ok(Some(None))` = confirmed

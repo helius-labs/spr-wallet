@@ -232,6 +232,10 @@ impl SprTransport for Transport {
                         "value": vec![landed; asked],
                     })
                 }
+                // No address has a transaction: a transaction handed out and
+                // looked for is not on chain.
+                "getSignaturesForAddress" => serde_json::json!([]),
+                "getTransaction" => serde_json::Value::Null,
                 "getLatestBlockhash" => serde_json::json!({
                     "context": { "slot": RPC_SLOT },
                     "value": {

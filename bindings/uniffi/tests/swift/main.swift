@@ -37,6 +37,9 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
+        } else if method == "getSignaturesForAddress" {
+            // No address has a transaction: one handed out is not on chain.
+            result = [Any]()
         } else if method == "getBlockHeight" {
             result = blockHeight
         } else if method == "getLatestBlockhash" {

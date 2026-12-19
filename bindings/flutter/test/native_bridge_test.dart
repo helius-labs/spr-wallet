@@ -97,6 +97,10 @@ TransportResponse _cannedTransport(
         'lastValidBlockHeight': 100,
       },
     };
+  } else if (method == 'getSignaturesForAddress') {
+    // What `abandon` looks through for an expired handed-out transaction:
+    // the signer has no transactions, so it never landed.
+    result = const <Object>[];
   } else {
     result = {'context': {'slot': 42}, 'value': null};
   }

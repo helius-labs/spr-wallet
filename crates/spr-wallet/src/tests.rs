@@ -2912,7 +2912,7 @@ fn an_exported_checkpoint_resumes_a_wallet_opened_later() {
     let exported = wallet.export_checkpoint().unwrap();
     assert_eq!(exported.through, 10);
     assert_eq!(exported.transactions, 2);
-    assert!(exported.bytes.starts_with(b"SPRC\x01"));
+    assert!(exported.bytes.starts_with(b"SPRC\x02"));
     assert_eq!(wallet.export_checkpoint().unwrap(), exported);
 
     // Opened later without it, a wallet reads the whole history.
@@ -2956,7 +2956,7 @@ fn an_exported_checkpoint_resumes_a_wallet_opened_later() {
     let fresh = open_wallet(&signer, &backend);
     let bytes = &exported.bytes;
     let mut another_version = bytes.clone();
-    another_version[4] = 2;
+    another_version[4] = 1;
     let mut not_a_checkpoint = bytes.clone();
     not_a_checkpoint[0] = b'X';
     let mut trailing = bytes.clone();

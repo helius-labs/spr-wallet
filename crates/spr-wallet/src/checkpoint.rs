@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeSet, HashSet},
 };
 
+use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::{
@@ -99,7 +100,10 @@ impl std::fmt::Debug for ExportedCheckpoint {
 }
 
 const EXPORT_MAGIC: [u8; 4] = *b"SPRC";
-const EXPORT_VERSION: u8 = 1;
+/// Version 2 put a digest of the payload before it. Version 1, which had
+/// none, was never released.
+const EXPORT_VERSION: u8 = 2;
+const EXPORT_DIGEST_LEN: usize = 32;
 /// Room for a long history. The limit bounds what one collection may ask for
 /// before its elements are read, and the default of 4 MiB is met by the list
 /// of transactions itself at some fifteen thousand of them.
@@ -112,10 +116,18 @@ const fn export_config() -> ExportConfig {
     Configuration::default().with_preallocation_size_limit::<EXPORT_PREALLOCATION_LIMIT>()
 }
 
-/// What a checkpoint is exported as, after `EXPORT_MAGIC` and
-/// `EXPORT_VERSION`: the finalized transactions as the indexer gave them and
-/// what the scan concluded from them. The decryptions kept beside them in
-/// memory are left out; a scan makes them again from the transactions.
+/// What a checkpoint is exported as, after `EXPORT_MAGIC`, `EXPORT_VERSION`
+/// and the SHA-256 of what follows: the finalized transactions as the indexer
+/// gave them and what the scan concluded from them. The decryptions kept
+/// beside them in memory are left out; a scan makes them again from the
+/// transactions.
+///
+/// The digest is there because damage that still decodes is the dangerous
+/// kind. A scan resumed from such bytes reads nothing below their slot, so a
+/// balance they got wrong would stay wrong. With the digest, bytes that
+/// changed since they were exported are refused and the history is read
+/// again. It is a check against damage, not against a party that alters the
+/// bytes on purpose and can recompute it.
 #[derive(SchemaRead, SchemaWrite)]
 struct ExportV1 {
     through: u64,
@@ -212,22 +224,33 @@ impl ScanCheckpoint {
         };
         let payload = config::serialize(&export, export_config())
             .expect("a checkpoint always serializes into memory");
-        let mut bytes = Vec::with_capacity(EXPORT_MAGIC.len() + 1 + payload.len());
+        let mut bytes =
+            Vec::with_capacity(EXPORT_MAGIC.len() + 1 + EXPORT_DIGEST_LEN + payload.len());
         bytes.extend_from_slice(&EXPORT_MAGIC);
         bytes.push(EXPORT_VERSION);
+        bytes.extend_from_slice(&Sha256::digest(&payload));
         bytes.extend_from_slice(&payload);
         bytes
     }
 
     /// Reads [`Self::export`]'s bytes back. `None` for bytes of another
-    /// version, with anything after them, or that are not a checkpoint.
+    /// version, bytes that changed since they were exported, or that are not
+    /// a checkpoint.
     pub(crate) fn import(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_EXPORT_BYTES {
             return None;
         }
-        let payload = bytes
+        let rest = bytes
             .strip_prefix(&EXPORT_MAGIC)?
             .strip_prefix(&[EXPORT_VERSION])?;
+        let (digest, payload) = rest.split_at_checked(EXPORT_DIGEST_LEN)?;
+        if digest != Sha256::digest(payload).as_slice() {
+            return None;
+        }
+        Self::decode(payload)
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
         let export: ExportV1 = config::deserialize_exact(payload, export_config()).ok()?;
         let transactions = export
             .transactions
@@ -1343,17 +1366,95 @@ mod tests {
             ..checkpoint.clone()
         };
         let long_bytes = long.export();
-        assert!(wincode::deserialize::<ExportV1>(&long_bytes[5..]).is_err());
+        let long_payload = &long_bytes[EXPORT_MAGIC.len() + 1 + EXPORT_DIGEST_LEN..];
+        assert!(wincode::deserialize::<ExportV1>(long_payload).is_err());
         assert_eq!(ScanCheckpoint::import(&long_bytes), Some(long));
 
         // A viewing key that is no key is not taken.
-        let at = bytes
+        let payload = &bytes[EXPORT_MAGIC.len() + 1 + EXPORT_DIGEST_LEN..];
+        assert_eq!(ScanCheckpoint::decode(payload), Some(checkpoint.clone()));
+        let at = payload
             .windows(viewing_pk.len())
             .position(|window| window == viewing_pk)
             .unwrap();
-        let mut damaged = bytes.clone();
-        damaged[at] = 0x05;
-        assert_eq!(ScanCheckpoint::import(&damaged), None);
+        let mut no_key = payload.to_vec();
+        no_key[at] = 0x05;
+        assert_eq!(ScanCheckpoint::decode(&no_key), None);
+    }
+
+    #[test]
+    fn an_exported_checkpoint_that_changed_is_refused() {
+        // Most damage to these bytes still decodes: a slot, an amount, a
+        // nullifier or a ciphertext that is merely different. A scan resumed
+        // from it would show a wrong balance and never read the truth again,
+        // so every changed bit has to be caught here.
+        let transaction = |slot: u64| ShieldedTransaction {
+            slot,
+            tx_signature: Signature::from([slot as u8; 64]),
+            event_index: None,
+            tx_viewing_pk: None,
+            salt: None,
+            output_slots: vec![OutputSlot {
+                view_tag: [1; 32],
+                output_context: OutputContext {
+                    hash: [2; 32],
+                    tree_id: TREE,
+                    leaf_index: slot,
+                },
+                payload: vec![9; 64],
+            }],
+            messages: Vec::new(),
+            nullifiers: vec![[6; 32]],
+            proofless: true,
+            ring_config: None,
+            ring_program_id: None,
+        };
+        let checkpoint = ScanCheckpoint {
+            through: 41,
+            owner_tag: [11; 32],
+            nullifier_pubkey: [12; 32],
+            viewing_keys: [[13; 32]].into(),
+            transactions: vec![transaction(8), transaction(9)],
+            utxos: [[15; 32]].into(),
+            unresolved_asset_ids: [3].into(),
+            unresolved_mints: [MINT_A].into(),
+            cached: None,
+        };
+        let bytes = checkpoint.export();
+        assert_eq!(ScanCheckpoint::import(&bytes), Some(checkpoint));
+
+        // The payload alone, with no digest to answer for it, decodes into
+        // another checkpoint for most of its bits: that is what the digest
+        // is for.
+        let header = EXPORT_MAGIC.len() + 1 + EXPORT_DIGEST_LEN;
+        let mut decoded_anyway = 0;
+        for at in 0..bytes.len() {
+            for bit in 0..8 {
+                let mut changed = bytes.clone();
+                changed[at] ^= 1 << bit;
+                assert_eq!(
+                    ScanCheckpoint::import(&changed),
+                    None,
+                    "byte {at} bit {bit}"
+                );
+                if at >= header && ScanCheckpoint::decode(&changed[header..]).is_some() {
+                    decoded_anyway += 1;
+                }
+            }
+        }
+        assert!(
+            decoded_anyway > (bytes.len() - header) * 4,
+            "{decoded_anyway}"
+        );
+
+        // Cut short or run long, at either end.
+        for cut in [1, header, bytes.len() - 1] {
+            assert_eq!(ScanCheckpoint::import(&bytes[..cut]), None);
+            assert_eq!(ScanCheckpoint::import(&bytes[cut..]), None);
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(ScanCheckpoint::import(&longer), None);
     }
 
     #[test]

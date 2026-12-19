@@ -53,8 +53,8 @@ use crate::{
     error::redact_api_keys,
     pending::{PendingState, PreparingGuard},
     prepare::{check_v1_size, merge_expiry},
-    Operation, Payment, PendingStatus, PreparedTransaction, ReconcileTarget, RegistrationStatus,
-    TransactionOutcome, Wallet, WalletError,
+    DepositAmount, Operation, Payment, PendingStatus, PreparedTransaction, ReconcileTarget,
+    RegistrationStatus, TransactionOutcome, Wallet, WalletError,
 };
 
 const SLOT: u64 = 10;
@@ -666,6 +666,11 @@ fn set_protocol_config(backend: &MockBackend, authority: Pubkey, permissionless_
     );
 }
 
+/// A deposit of one asset, SOL when `mint` is `None`.
+fn deposit_of(mint: Option<Pubkey>, amount: u64) -> Vec<DepositAmount> {
+    vec![DepositAmount::new(mint, amount)]
+}
+
 fn bytemuck_bytes<T>(value: &T) -> Vec<u8> {
     // SAFETY: ProtocolConfig is #[repr(C)] plain old data with no padding holes read beyond size.
     let ptr = (value as *const T).cast::<u8>();
@@ -896,7 +901,9 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
 
     // Zero deposit amount rejected.
     assert_eq!(
-        wallet.prepare_deposit(None, 0, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(None, 0), None, None, None)
+            .err(),
         Some(WalletError::AmountZero)
     );
 
@@ -913,7 +920,9 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
         },
     );
     assert_eq!(
-        wallet.prepare_deposit(Some(bogus_mint), 100, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(Some(bogus_mint), 100), None, None, None)
+            .err(),
         Some(WalletError::AssetNotSupported { mint: bogus_mint })
     );
 
@@ -923,36 +932,212 @@ fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
     register_spl_mint(&backend, new_mint, 3, false);
     set_protocol_config(&backend, Pubkey::new_unique(), false);
     assert_eq!(
-        wallet.prepare_deposit(Some(new_mint), 100, None).err(),
+        wallet
+            .prepare_deposit(deposit_of(Some(new_mint), 100), None, None, None)
+            .err(),
         Some(WalletError::AssetNotSupported { mint: new_mint })
     );
 
     set_protocol_config(&backend, Pubkey::new_unique(), true);
     let pending = wallet
-        .prepare_deposit(Some(new_mint), 100, Some(9_000))
+        .prepare_deposit(deposit_of(Some(new_mint), 100), None, None, Some(9_000))
         .unwrap();
     assert_eq!(
         pending.operation(),
         &Operation::Deposit {
-            mint: new_mint,
-            amount: 100,
-            creates_spl_interface: true,
+            depositor: signer.pubkey(),
+            deposits: deposit_of(Some(new_mint), 100),
+            created_spl_interfaces: vec![new_mint],
         }
     );
     assert_eq!(pending.priority_fee_lamports(), 9_000);
 
     // Already registered SPL mint skips CreateSplInterface.
     let reg_deposit = wallet
-        .prepare_deposit(Some(token.asset), 250, None)
+        .prepare_deposit(deposit_of(Some(token.asset), 250), None, None, None)
         .unwrap();
     assert_eq!(
         reg_deposit.operation(),
         &Operation::Deposit {
-            mint: token.asset,
-            amount: 250,
-            creates_spl_interface: false,
+            depositor: signer.pubkey(),
+            deposits: deposit_of(Some(token.asset), 250),
+            created_spl_interfaces: Vec::new(),
         }
     );
+}
+
+#[test]
+fn deposit_takes_a_sponsor_another_depositor_and_several_assets() {
+    let signer = Keypair::new();
+    let depositor = Pubkey::new_unique();
+    let sponsor = Pubkey::new_unique();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let token = Mint::new(Pubkey::new_unique(), 2);
+    register_spl_mint(&backend, token.asset, token.asset_id, true);
+
+    // By default the owner deposits its own funds and pays the fee.
+    let own = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
+    assert_eq!(own.signers(), &[signer.pubkey()]);
+
+    // A sponsor pays the fee: it signs first, the owner beside it.
+    let sponsored = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, Some(sponsor), None)
+        .unwrap();
+    assert_eq!(sponsored.fee_payer(), sponsor);
+    assert_eq!(sponsored.signers(), &[sponsor, signer.pubkey()]);
+
+    // Another account's funds, SOL and a token in one deposit, into this
+    // wallet's private balance. The owner is no part of the transaction.
+    let deposits = vec![
+        DepositAmount::new(None, 700),
+        DepositAmount::new(Some(token.asset), 250),
+    ];
+    let pending = wallet
+        .prepare_deposit(deposits.clone(), Some(depositor), Some(sponsor), None)
+        .unwrap();
+    assert_eq!(
+        pending.operation(),
+        &Operation::Deposit {
+            depositor,
+            deposits: deposits.clone(),
+            created_spl_interfaces: Vec::new(),
+        }
+    );
+    assert_eq!(pending.signers(), &[sponsor, depositor]);
+    let keys = pending.message().static_account_keys();
+    assert!(!keys.contains(&signer.pubkey()));
+    let token_program = Pubkey::new_from_array(SPL_TOKEN_PROGRAM_ID);
+    let depositors_tokens =
+        pda::associated_token_address_with_program(&depositor, &token.asset, &token_program);
+    assert!(keys.contains(&depositors_tokens));
+
+    // With no fee payer named, the depositor pays.
+    let unsponsored = wallet
+        .prepare_deposit(deposits.clone(), Some(depositor), None, None)
+        .unwrap();
+    assert_eq!(unsponsored.signers(), &[depositor]);
+
+    // The same instructions with no message, and nothing kept of them.
+    let kept = wallet.state().pending.len();
+    let built = wallet
+        .deposit_instructions(deposits.clone(), Some(depositor))
+        .unwrap();
+    assert_eq!(wallet.state().pending.len(), kept);
+    assert_eq!(built.depositor, depositor);
+    assert_eq!(built.deposits, deposits);
+    assert!(built.created_spl_interfaces.is_empty());
+    let [deposit] = built.instructions.as_slice() else {
+        panic!("one instruction, got {}", built.instructions.len());
+    };
+    assert_eq!(deposit.program_id, PROGRAM_ID_PUBKEY);
+    let signers: Vec<Pubkey> = deposit
+        .accounts
+        .iter()
+        .filter(|meta| meta.is_signer)
+        .map(|meta| meta.pubkey)
+        .collect();
+    assert_eq!(signers, [depositor]);
+    let compiled = pending.message().instructions().last().unwrap();
+    let compiled_accounts: Vec<Pubkey> = compiled
+        .accounts
+        .iter()
+        .map(|&index| keys[usize::from(index)])
+        .collect();
+    let built_accounts: Vec<Pubkey> = deposit.accounts.iter().map(|meta| meta.pubkey).collect();
+    assert_eq!(compiled_accounts, built_accounts);
+
+    // The outputs are the SDK's: each is tagged with the recipient's signing
+    // key, as every client's deposit is, and owned by this wallet's address.
+    let data = spr_interface::instruction::DepositIxData::deserialize(&deposit.data[1..]).unwrap();
+    let address = wallet.shielded_address();
+    assert_eq!(data.deposits.len(), 2);
+    for output in &data.deposits {
+        assert_eq!(output.view_tag, address.confidential_view_tag().unwrap());
+        assert_eq!(output.owner, address.owner_hash().unwrap());
+    }
+    assert_eq!(compiled.data, deposit.data);
+
+    // A mint the pool has not registered: the depositor creates its
+    // interface, and it is the depositor the protocol's rule is asked about.
+    let new_mint = Pubkey::new_unique();
+    register_spl_mint(&backend, new_mint, 3, false);
+    set_protocol_config(&backend, depositor, false);
+    let creating = wallet
+        .deposit_instructions(deposit_of(Some(new_mint), 100), Some(depositor))
+        .unwrap();
+    assert_eq!(creating.created_spl_interfaces, [new_mint]);
+    assert_eq!(creating.instructions.len(), 2);
+    assert_eq!(
+        creating.instructions[0].accounts[0],
+        AccountMeta::new(depositor, true)
+    );
+    assert_eq!(
+        wallet
+            .deposit_instructions(deposit_of(Some(new_mint), 100), None)
+            .err(),
+        Some(WalletError::AssetNotSupported { mint: new_mint })
+    );
+
+    // What a deposit refuses: no entry, an empty one, an asset named twice
+    // (SOL by either name), and more assets than the pool takes at once.
+    assert!(matches!(
+        wallet.prepare_deposit(Vec::new(), None, None, None).err(),
+        Some(WalletError::Client { .. })
+    ));
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(None, 5),
+                    DepositAmount::new(Some(token.asset), 0)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::AmountZero)
+    );
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(None, 5),
+                    DepositAmount::new(Some(SOL_MINT), 6)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::DuplicateDepositAsset { mint: SOL_MINT })
+    );
+    assert_eq!(
+        wallet
+            .prepare_deposit(
+                vec![
+                    DepositAmount::new(Some(token.asset), 5),
+                    DepositAmount::new(Some(token.asset), 6)
+                ],
+                None,
+                None,
+                None
+            )
+            .err(),
+        Some(WalletError::DuplicateDepositAsset { mint: token.asset })
+    );
+    let reads = backend.state().program_accounts_calls;
+    let six: Vec<DepositAmount> = (0..6)
+        .map(|_| DepositAmount::new(Some(Pubkey::new_unique()), 1))
+        .collect();
+    assert!(matches!(
+        wallet.prepare_deposit(six, None, None, None).err(),
+        Some(WalletError::Client { .. })
+    ));
+    assert_eq!(backend.state().program_accounts_calls, reads);
 }
 
 #[test]
@@ -998,9 +1183,20 @@ fn registration_status_and_prepare_registration_and_merging() {
         .prepare_registration(false, None, None)
         .unwrap()
         .is_none());
-    assert!(wallet.prepare_merging(false, None).unwrap().is_none());
-    let opt_in = wallet.prepare_merging(true, None).unwrap().unwrap();
+    assert!(wallet.prepare_merging(false, None, None).unwrap().is_none());
+    let opt_in = wallet.prepare_merging(true, None, None).unwrap().unwrap();
     assert_eq!(opt_in.operation(), &Operation::Merging { enabled: true });
+    assert_eq!(opt_in.signers(), &[signer.pubkey()]);
+
+    // A sponsor pays the opt-in's fee; the owner still signs for its record.
+    let sponsored = wallet
+        .prepare_merging(true, Some(payer.pubkey()), Some(4_200))
+        .unwrap()
+        .unwrap();
+    assert_eq!(sponsored.operation(), &Operation::Merging { enabled: true });
+    assert_eq!(sponsored.signers(), &[payer.pubkey(), signer.pubkey()]);
+    assert_eq!(sponsored.fee_payer(), payer.pubkey());
+    assert_eq!(sponsored.priority_fee_lamports(), 4_200);
 
     // Registered with merging enabled.
     register_user(
@@ -1016,8 +1212,11 @@ fn registration_status_and_prepare_registration_and_merging() {
             merging_enabled: true
         }
     );
-    assert!(wallet.prepare_merging(true, None).unwrap().is_none());
-    let opt_out = wallet.prepare_merging(false, None).unwrap().unwrap();
+    assert!(wallet
+        .prepare_merging(true, Some(payer.pubkey()), None)
+        .unwrap()
+        .is_none());
+    let opt_out = wallet.prepare_merging(false, None, None).unwrap().unwrap();
     assert_eq!(opt_out.operation(), &Operation::Merging { enabled: false });
 
     // Conflict when record publishes different keys.
@@ -1160,6 +1359,137 @@ fn prepare_spend_validates_payments_and_verifies_recipient_across_rpc_and_indexe
             recipient: recipient.pubkey()
         })
     );
+}
+
+#[test]
+fn a_shielded_address_is_paid_as_given_without_the_registry() {
+    let signer = Keypair::new();
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let address = open_wallet(&recipient, &backend).shielded_address();
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 5_000, 1, 2);
+    let proved = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&proved);
+    backend.state().prover_hook = Some(Arc::new(move |request| {
+        if request.url.contains("/prove/") {
+            *counter.lock().unwrap() += 1;
+        }
+        Ok(invalid_proof_response(request))
+    }));
+    let pay = |payment: Payment| wallet.prepare_spend(None, vec![payment], None, None);
+    let by_account = Payment::Private {
+        recipient: recipient.pubkey(),
+        amount: 1_000,
+    };
+    let by_address = Payment::Shielded {
+        recipient: address,
+        amount: 1_000,
+    };
+    assert_eq!(by_address.recipient(), None);
+    assert_eq!(by_address.amount(), 1_000);
+
+    // The account is not registered: it cannot be paid by its account, and
+    // nothing is proved for it.
+    assert_eq!(
+        pay(by_account.clone()).err(),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: recipient.pubkey()
+        })
+    );
+    assert_eq!(*proved.lock().unwrap(), 0);
+
+    // Its shielded address is paid as given: the spend is built and reaches
+    // the prover, whose proof this harness cannot make valid.
+    assert_eq!(
+        pay(by_address.clone()).err(),
+        Some(WalletError::ProofInvalid)
+    );
+    assert_eq!(*proved.lock().unwrap(), 1);
+    assert_eq!(wallet.scan().unwrap().balances()[0].reserved, 0);
+
+    // A registry whose two readings disagree stops a payment by account,
+    // and has no say in one by address.
+    register_user(&backend, recipient.pubkey(), &address, false, false);
+    assert_eq!(
+        pay(by_account).err(),
+        Some(WalletError::RecipientKeysMismatch {
+            recipient: recipient.pubkey()
+        })
+    );
+    assert_eq!(pay(by_address).err(), Some(WalletError::ProofInvalid));
+    assert_eq!(*proved.lock().unwrap(), 2);
+
+    // An address counts as a private output, as an account's does.
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Shielded {
+                    recipient: address,
+                    amount: 0,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::AmountZero)
+    );
+}
+
+#[test]
+fn a_handed_shielded_address_is_checked_against_the_registry_on_both_servers() {
+    use crate::RegisteredAddress;
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&Keypair::new(), &backend);
+    let address = open_wallet(&recipient, &backend).shielded_address();
+    let owner = recipient.pubkey();
+    let mismatch = Err(WalletError::RecipientKeysMismatch { recipient: owner });
+
+    // Nobody registered the account: there is nothing to compare with.
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+
+    // The record publishes the address's keys.
+    register_user(&backend, owner, &address, false, true);
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::Current)
+    );
+
+    // An address kept from before the owner rotated its viewing key: the
+    // check names the one the record publishes now, for the same account.
+    let stale = ShieldedAddress {
+        viewing_pubkey: wallet.shielded_address().viewing_pubkey,
+        ..address
+    };
+    assert_eq!(
+        wallet.check_shielded_address(&stale),
+        Ok(RegisteredAddress::Replaced { current: address })
+    );
+
+    // The indexer holds other keys than the RPC: neither answer is given,
+    // for the address that matches the RPC or for the one that does not.
+    register_user(&backend, owner, &address, false, false);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    assert_eq!(wallet.check_shielded_address(&stale), mismatch);
+
+    // A record only one of them has is no answer either.
+    backend.state().user_records.insert(owner, None);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
+    let (record, _) = user_record_pda(&owner);
+    let kept = backend.state().accounts.remove(&record).unwrap();
+    assert_eq!(
+        wallet.check_shielded_address(&address),
+        Ok(RegisteredAddress::NotRegistered)
+    );
+    backend.state().accounts.insert(record, kept);
+    register_user(&backend, owner, &address, false, true);
+    backend.state().accounts.remove(&record);
+    assert_eq!(wallet.check_shielded_address(&address), mismatch);
 }
 
 #[test]
@@ -2104,8 +2434,13 @@ fn unattested_spend_between_v1_and_v2_size_boundaries_reaches_prover() {
     let mut settlements = Vec::new();
     for payment in &payments {
         settlements.push(
-            tx.withdraw_to(SOL_MINT, payment.amount(), payment.recipient(), None)
-                .unwrap(),
+            tx.withdraw_to(
+                SOL_MINT,
+                payment.amount(),
+                payment.recipient().unwrap(),
+                None,
+            )
+            .unwrap(),
         );
     }
     let signed = spr_client::SignedPrivateTransaction {
@@ -2556,6 +2891,89 @@ fn wallet_scan_resumes_from_finalized_checkpoint() {
 }
 
 #[test]
+fn an_exported_checkpoint_resumes_a_wallet_opened_later() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    backend.state().slot = 20;
+    backend.state().finalized_slot = Some(10);
+    let wallet = open_wallet(&signer, &backend);
+    let token = Mint::new(Pubkey::new_unique(), 2);
+    register_spl_mint(&backend, token.asset, token.asset_id, true);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    add_deposit_utxo(&backend, &wallet, token, 700, 2, 3);
+
+    // A wallet that has not scanned has nothing to export.
+    assert_eq!(wallet.export_checkpoint(), None);
+    wallet.scan().unwrap();
+    let exported = wallet.export_checkpoint().unwrap();
+    assert_eq!(exported.through, 10);
+    assert_eq!(exported.transactions, 2);
+    assert!(exported.bytes.starts_with(b"SPRC\x02"));
+    assert_eq!(wallet.export_checkpoint().unwrap(), exported);
+
+    // Opened later without it, a wallet reads the whole history.
+    backend.state().slot = 30;
+    backend.state().finalized_slot = Some(25);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 500, 3, 22);
+    let cold = open_wallet(&signer, &backend);
+    backend.state().scan_floors.clear();
+    assert_eq!(cold.scan().unwrap().balance(SOL_MINT), 1_500);
+    assert!(backend.state().scan_floors.iter().all(Option::is_none));
+
+    // Given the checkpoint, it reads only what came after it, and ends with
+    // the same account: the earlier notes come from the checkpoint, the
+    // token's name from the pool's listing, read again.
+    let resumed = open_wallet(&signer, &backend);
+    assert_eq!(resumed.restore_checkpoint(&exported.bytes), Ok(true));
+    backend.state().scan_floors.clear();
+    let scan = resumed.scan().unwrap();
+    assert_eq!(scan.balance(SOL_MINT), 1_500);
+    assert_eq!(scan.balance(token.asset), 700);
+    assert_eq!(scan.activity().len(), 3);
+    assert!(scan.unresolved_asset_ids().is_empty());
+    let floors = backend.state().scan_floors.clone();
+    assert!(!floors.is_empty());
+    assert!(floors.iter().all(|floor| *floor == Some(10)), "{floors:?}");
+    let moved_on = resumed.export_checkpoint().unwrap();
+    assert_eq!((moved_on.through, moved_on.transactions), (25, 3));
+
+    // A wallet keeps its own checkpoint over an older one it is handed.
+    assert_eq!(resumed.restore_checkpoint(&exported.bytes), Ok(false));
+    assert_eq!(resumed.export_checkpoint().unwrap(), moved_on);
+
+    // Another wallet's checkpoint, another version's and damaged bytes are
+    // refused, and leave the wallet to read the whole history.
+    let other = open_wallet(&Keypair::new(), &backend);
+    assert_eq!(
+        other.restore_checkpoint(&exported.bytes),
+        Err(WalletError::InvalidScanCheckpoint)
+    );
+    assert_eq!(other.export_checkpoint(), None);
+    let fresh = open_wallet(&signer, &backend);
+    let bytes = &exported.bytes;
+    let mut another_version = bytes.clone();
+    another_version[4] = 1;
+    let mut not_a_checkpoint = bytes.clone();
+    not_a_checkpoint[0] = b'X';
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    for refused in [
+        &bytes[..bytes.len() - 1],
+        &another_version,
+        &not_a_checkpoint,
+        &trailing,
+        &bytes[..4],
+        &[],
+    ] {
+        assert_eq!(
+            fresh.restore_checkpoint(refused),
+            Err(WalletError::InvalidScanCheckpoint)
+        );
+    }
+    assert_eq!(fresh.export_checkpoint(), None);
+}
+
+#[test]
 fn exported_keys_reject_restoration_under_another_owner() {
     let signer = Keypair::new();
     let other = Keypair::new();
@@ -2722,7 +3140,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
     let wallet = open_wallet(&signer, &backend);
 
     // Deposit before any scan queries the current output tree from the indexer.
-    let before_scan = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let before_scan = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(before_scan
         .message()
         .static_account_keys()
@@ -2730,7 +3150,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
 
     // After tree rollover, deposits immediately target the new output tree.
     backend.state().output_tree_id = Some(5);
-    let after_rollover = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let after_rollover = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(after_rollover
         .message()
         .static_account_keys()
@@ -2738,7 +3160,9 @@ fn deposit_and_merge_follow_current_output_tree_on_rollover() {
 
     // Without an advertised output tree, deposits fall back to tree 0.
     backend.state().output_tree_id = None;
-    let fallback = wallet.prepare_deposit(None, 1_000, None).unwrap();
+    let fallback = wallet
+        .prepare_deposit(deposit_of(None, 1_000), None, None, None)
+        .unwrap();
     assert!(fallback
         .message()
         .static_account_keys()
@@ -2865,6 +3289,87 @@ fn outgoing_recipients_by_signature_matches_single_signature_lookup() {
 }
 
 #[test]
+fn a_journal_keeps_a_sponsored_deposit_and_a_payment_to_a_shielded_address() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let depositor = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let nullifier = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+
+    // Two assets from another account's funds, a sponsor paying: handed out
+    // for the sponsor to sign and send.
+    let token = Pubkey::new_unique();
+    let deposit_operation = Operation::Deposit {
+        depositor: depositor.pubkey(),
+        deposits: vec![
+            DepositAmount::new(None, 700),
+            DepositAmount::new(Some(token), 250),
+        ],
+        created_spl_interfaces: vec![token],
+    };
+    let deposit = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(depositor.pubkey()),
+        Vec::new(),
+        deposit_operation.clone(),
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let deposit_signature = depositor.sign_message(&deposit.message_bytes());
+    wallet
+        .signed_transaction(deposit.id(), &[(depositor.pubkey(), deposit_signature)])
+        .unwrap();
+
+    // A spend that pays a shielded address beside an account.
+    let address = open_wallet(&Keypair::new(), &backend).shielded_address();
+    let spend_operation = Operation::Spend {
+        mint: SOL_MINT,
+        payments: vec![
+            Payment::Shielded {
+                recipient: address,
+                amount: 400,
+            },
+            Payment::Private {
+                recipient: Pubkey::new_unique(),
+                amount: 100,
+            },
+        ],
+        created_token_accounts: Vec::new(),
+    };
+    let spend = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(signer.pubkey()),
+        vec![nullifier],
+        spend_operation.clone(),
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let spend_signature = signer.sign_message(&spend.message_bytes());
+    wallet
+        .signed_transaction(spend.id(), &[(signer.pubkey(), spend_signature)])
+        .unwrap();
+
+    // Both come back as they were in a wallet opened later.
+    let journal = wallet.export_pending();
+    let reopened = open_wallet(&signer, &backend);
+    assert_eq!(reopened.restore_pending(&journal).unwrap().len(), 2);
+    let listed = reopened.pending_transactions();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|pending| (&pending.operation, &pending.status))
+            .collect::<Vec<_>>(),
+        [
+            (&deposit_operation, &PendingStatus::External),
+            (&spend_operation, &PendingStatus::External),
+        ]
+    );
+    assert!(listed[0].reserved_nullifiers.is_empty());
+    assert_eq!(listed[1].reserved_nullifiers, [nullifier]);
+}
+
+#[test]
 fn pending_enumeration_and_journal_survive_process_restart() {
     let signer = Keypair::new();
     let sponsor = Keypair::new();
@@ -2949,7 +3454,9 @@ fn pending_enumeration_and_journal_survive_process_restart() {
     );
 
     // 4) Prepared (unsent) deposit appears in live enumeration, but is omitted from the durable journal.
-    let dep = wallet.prepare_deposit(None, 500, None).unwrap();
+    let dep = wallet
+        .prepare_deposit(deposit_of(None, 500), None, None, None)
+        .unwrap();
 
     let listed = wallet.pending_transactions();
     assert_eq!(listed.len(), 4);
@@ -3084,7 +3591,9 @@ fn abandon_enforces_expiry_checks_chain_and_handles_external_and_submitted() {
     let wallet = open_wallet(&signer, &backend);
 
     // 1) Prepared entry cannot be abandoned (must use cancel).
-    let dep = wallet.prepare_deposit(None, 500, None).unwrap();
+    let dep = wallet
+        .prepare_deposit(deposit_of(None, 500), None, None, None)
+        .unwrap();
     assert!(matches!(
         wallet.abandon(dep.id()),
         Err(WalletError::InvalidPendingState(_))

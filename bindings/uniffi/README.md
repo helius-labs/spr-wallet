@@ -14,9 +14,10 @@ The library holds no Solana signing key, signs nothing, and proves nothing local
 ## What it exports
 
 - `SprWallet`: `open`, `open_with_keys`, `discard`, `shielded_address`, `export_keys`,
+  `export_checkpoint`, `restore_checkpoint`, `check_shielded_address`,
   `registration_status`, `scan`, `prepare_registration`, `prepare_merging`,
-  `prepare_deposit`, `prepare_spend`, `prepare_merge`, `submit`, `signed_transaction`,
-  `reconcile`, `reconcile_external`, `reconcile_signature`, `cancel`.
+  `prepare_deposit`, `deposit_instructions`, `prepare_spend`, `prepare_merge`, `submit`,
+  `signed_transaction`, `reconcile`, `reconcile_external`, `reconcile_signature`, `cancel`.
 - `PreparedTransaction`: immutable handle exposing `operation`, `fee_payer`,
   `last_valid_block_height`, `message`, `priority_fee_lamports`, `signers`.
 - `SprTransport`: foreign async trait with one `send(request)` method.
@@ -39,6 +40,22 @@ let wallet = try await SprWallet.open(
 let scan = try await wallet.scan() // balances, activity and spendable UTXOs
 ```
 
+## Keeping a scan between launches
+
+The first scan of a wallet reads its account's whole history. After a scan,
+`exportCheckpoint()` gives what it learned as bytes for the application to store, and
+`restoreCheckpoint(checkpoint:)` hands them to the same account opened later, whose
+scans then ask only for what came since.
+
+- **Store the bytes as a secret.** They hold no key, and they name the account's
+  transactions, which is what its viewing key reveals.
+- **Write them again when `transactions` changes**, not on every scan: `through`
+  moves each time.
+- **One per cluster.** A checkpoint does not say which cluster it read.
+- **A refused checkpoint costs one full scan.** Bytes of another version or of other
+  keys fail with `InvalidScanCheckpoint` and the wallet reads everything, which is
+  always right.
+
 ## Transactions
 
 Every `prepare_*` call returns an immutable `PreparedTransaction`: a proved, unsigned
@@ -59,6 +76,13 @@ With an external `feePayer`, sign the owner's slot and export wire bytes with
 `wallet.signedTransaction(pending:signatures:)`, let the sponsor co-sign and broadcast,
 then settle via `wallet.reconcileExternal(pending:signature:)`.
 
+- **A shielded address is a recipient too**: `.shielded(recipient:amount:)` pays an
+  address in the form `shieldedAddress()` returns, as given. The user registry is not
+  asked, so its account needs no registration.
+- **Check a handed address first**: `checkShieldedAddress(address:)` says whether the
+  registry has no record of its account, publishes these keys, or publishes others
+  (`.replaced(current:)`, with the address to use). Run it when an address is entered
+  and again before sending; a spend does not.
 - **A prepared spend or merge reserves its UTXOs** until it settles on-chain (and is
   indexed) or is explicitly cancelled with `wallet.cancel(pending:)`.
 - **Outcomes distinguish confirmed vs indexed**: `submit` and `reconcile*` return

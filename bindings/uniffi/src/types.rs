@@ -98,6 +98,43 @@ pub struct ScanResult {
     pub unresolved_mints: Vec<String>,
 }
 
+/// The wallet's scan checkpoint, for the application to keep between
+/// launches: a wallet opened later with the same keys and given `bytes` back
+/// scans from `through` on, in place of the account's whole history.
+///
+/// `bytes` name the account's transactions, which is what its viewing key
+/// reveals: store them as a secret. They hold no key.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ScanCheckpoint {
+    /// The slot the kept history is complete and final through.
+    pub through: u64,
+    /// How many transactions are kept. `through` moves with every scan; a
+    /// copy is worth writing again when this does.
+    pub transactions: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Without the bytes: a log is no place for them.
+impl fmt::Debug for ScanCheckpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScanCheckpoint")
+            .field("through", &self.through)
+            .field("transactions", &self.transactions)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
+impl From<spr_wallet::ExportedCheckpoint> for ScanCheckpoint {
+    fn from(exported: spr_wallet::ExportedCheckpoint) -> Self {
+        Self {
+            through: exported.through,
+            transactions: exported.transactions as u64,
+            bytes: exported.bytes,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TokenBalance {
     pub mint: Option<String>,
@@ -151,9 +188,9 @@ pub enum Operation {
         enabled: bool,
     },
     Deposit {
-        mint: Option<String>,
-        amount: u64,
-        creates_spl_interface: bool,
+        depositor: String,
+        deposits: Vec<DepositAmount>,
+        created_spl_interfaces: Vec<String>,
     },
     Spend {
         mint: Option<String>,
@@ -166,10 +203,95 @@ pub enum Operation {
     },
 }
 
+/// One asset of a deposit: `amount` of `mint` in base units, SOL when `mint`
+/// is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DepositAmount {
+    pub mint: Option<String>,
+    pub amount: u64,
+}
+
+/// One account an [`Instruction`] names.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AccountMeta {
+    pub pubkey: String,
+    pub is_signer: bool,
+    pub is_writable: bool,
+}
+
+/// A Solana instruction, for a caller that builds the transaction itself.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Instruction {
+    pub program_id: String,
+    pub accounts: Vec<AccountMeta>,
+    pub data: Vec<u8>,
+}
+
+/// The pool's instructions of a deposit into this wallet's private balance:
+/// the creation of each interface in `created_spl_interfaces`, then the one
+/// `deposit`. The depositor signs every one.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DepositInstructions {
+    pub instructions: Vec<Instruction>,
+    pub depositor: String,
+    pub deposits: Vec<DepositAmount>,
+    pub created_spl_interfaces: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Payment {
-    Private { recipient: String, amount: u64 },
-    Public { recipient: String, amount: u64 },
+    /// A private payment to the shielded address the user registry publishes
+    /// for the account `recipient`.
+    Private {
+        recipient: String,
+        amount: u64,
+    },
+    /// A private payment to a shielded address taken as given, in the base58
+    /// form `shielded_address` returns. The user registry is not asked: its
+    /// account needs no registration, and nothing checks the address is
+    /// still the one its owner reads.
+    Shielded {
+        recipient: String,
+        amount: u64,
+    },
+    Public {
+        recipient: String,
+        amount: u64,
+    },
+}
+
+/// What the user registry says of a shielded address the application was
+/// handed: pasted, scanned, or kept in an address book.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RegisteredAddress {
+    /// The address's account has no record: it can only be taken as given.
+    NotRegistered,
+    /// The record publishes the address's keys.
+    Current,
+    /// The record publishes other keys: the address is stale or damaged, and
+    /// a payment to it may be lost. `current` is the address the record
+    /// publishes now.
+    Replaced { current: String },
+}
+
+impl From<spr_wallet::RegisteredAddress> for RegisteredAddress {
+    fn from(status: spr_wallet::RegisteredAddress) -> Self {
+        match status {
+            spr_wallet::RegisteredAddress::NotRegistered => Self::NotRegistered,
+            spr_wallet::RegisteredAddress::Current => Self::Current,
+            spr_wallet::RegisteredAddress::Replaced { current } => Self::Replaced {
+                current: current.to_string(),
+            },
+        }
+    }
+}
+
+pub(crate) fn parse_shielded_address(
+    value: String,
+) -> Result<spr_wallet::ShieldedAddress, WalletError> {
+    value
+        .parse()
+        .map_err(|_| WalletError::InvalidShieldedAddress { value })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -300,6 +422,10 @@ impl TryFrom<Payment> for spr_wallet::Payment {
                 recipient: parse_pubkey(&recipient)?,
                 amount,
             },
+            Payment::Shielded { recipient, amount } => Self::Shielded {
+                recipient: parse_shielded_address(recipient)?,
+                amount,
+            },
             Payment::Public { recipient, amount } => Self::Public {
                 recipient: parse_pubkey(&recipient)?,
                 amount,
@@ -315,10 +441,65 @@ impl From<&spr_wallet::Payment> for Payment {
                 recipient: recipient.to_string(),
                 amount,
             },
+            spr_wallet::Payment::Shielded { recipient, amount } => Self::Shielded {
+                recipient: recipient.to_string(),
+                amount,
+            },
             spr_wallet::Payment::Public { recipient, amount } => Self::Public {
                 recipient: recipient.to_string(),
                 amount,
             },
+        }
+    }
+}
+
+impl TryFrom<DepositAmount> for spr_wallet::DepositAmount {
+    type Error = WalletError;
+
+    fn try_from(deposit: DepositAmount) -> Result<Self, Self::Error> {
+        Ok(Self {
+            mint: parse_opt_pubkey(deposit.mint)?,
+            amount: deposit.amount,
+        })
+    }
+}
+
+impl From<&spr_wallet::DepositAmount> for DepositAmount {
+    fn from(deposit: &spr_wallet::DepositAmount) -> Self {
+        Self {
+            mint: deposit.mint.as_ref().and_then(mint_name),
+            amount: deposit.amount,
+        }
+    }
+}
+
+impl From<spr_wallet::DepositInstructions> for DepositInstructions {
+    fn from(built: spr_wallet::DepositInstructions) -> Self {
+        Self {
+            instructions: built
+                .instructions
+                .into_iter()
+                .map(|instruction| Instruction {
+                    program_id: instruction.program_id.to_string(),
+                    accounts: instruction
+                        .accounts
+                        .into_iter()
+                        .map(|meta| AccountMeta {
+                            pubkey: meta.pubkey.to_string(),
+                            is_signer: meta.is_signer,
+                            is_writable: meta.is_writable,
+                        })
+                        .collect(),
+                    data: instruction.data,
+                })
+                .collect(),
+            depositor: built.depositor.to_string(),
+            deposits: built.deposits.iter().map(DepositAmount::from).collect(),
+            created_spl_interfaces: built
+                .created_spl_interfaces
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
     }
 }
@@ -331,13 +512,16 @@ impl From<&spr_wallet::Operation> for Operation {
             },
             spr_wallet::Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
             spr_wallet::Operation::Deposit {
-                mint,
-                amount,
-                creates_spl_interface,
+                depositor,
+                deposits,
+                created_spl_interfaces,
             } => Self::Deposit {
-                mint: mint_name(mint),
-                amount: *amount,
-                creates_spl_interface: *creates_spl_interface,
+                depositor: depositor.to_string(),
+                deposits: deposits.iter().map(DepositAmount::from).collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             },
             spr_wallet::Operation::Spend {
                 mint,

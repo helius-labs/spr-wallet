@@ -31,7 +31,9 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
         lock.withLock { asked.append(method) }
         if fails { throw TransportError.Failed(reason: "connection refused", status: nil) }
         let result: Any
-        if request.url.hasPrefix("https://indexer.example/") {
+        if request.url.hasPrefix("https://indexer.example/"), method == "getUserRecords" {
+            result = ["context": ["blockTime": 0, "slot": 5], "records": [NSNull()]]
+        } else if request.url.hasPrefix("https://indexer.example/") {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
@@ -192,9 +194,19 @@ check(
     "the signed transaction holds a slot for its signer"
 )
 
-let deposit = try await wallet.prepareDeposit(mint: nil, amount: 1_000, priorityFeeLamports: nil)
+let deposit = try await wallet.prepareDeposit(
+    deposits: [DepositAmount(mint: nil, amount: 1_000)],
+    depositor: nil,
+    feePayer: nil,
+    priorityFeeLamports: nil
+)
 check(
-    deposit.operation() == .deposit(mint: nil, amount: 1_000, createsSplInterface: false),
+    deposit.operation()
+        == .deposit(
+            depositor: account,
+            deposits: [DepositAmount(mint: nil, amount: 1_000)],
+            createdSplInterfaces: []
+        ),
     "a prepared transaction says what it does"
 )
 try await wallet.cancel(pending: deposit)
@@ -203,6 +215,42 @@ do {
     check(false, "cancelling twice is refused")
 } catch WalletError.UnknownPendingTransaction {
     check(true, "cancelling twice is refused, as WalletError")
+}
+
+// Another account's public funds with a sponsor paying: those two sign, and
+// the wallet's own account is not asked.
+let depositor = "SysvarRent111111111111111111111111111111111"
+let sponsor = "SysvarC1ock11111111111111111111111111111111"
+let funded = try await wallet.prepareDeposit(
+    deposits: [DepositAmount(mint: nil, amount: 500)],
+    depositor: depositor,
+    feePayer: sponsor,
+    priorityFeeLamports: nil
+)
+check(
+    funded.feePayer() == sponsor && funded.signers() == [sponsor, depositor],
+    "a deposit from another account is signed by it and by the fee payer"
+)
+try await wallet.cancel(pending: funded)
+let depositInstructions = try await wallet.depositInstructions(
+    deposits: [DepositAmount(mint: nil, amount: 500)],
+    depositor: depositor
+)
+check(
+    depositInstructions.instructions.count == 1
+        && depositInstructions.instructions[0].accounts.filter { $0.isSigner }.map { $0.pubkey } == [depositor],
+    "a deposit's instructions come with no message, for the depositor to sign"
+)
+do {
+    _ = try await wallet.prepareDeposit(
+        deposits: [DepositAmount(mint: nil, amount: 1), DepositAmount(mint: nil, amount: 2)],
+        depositor: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "an asset named twice is refused")
+} catch WalletError.DuplicateDepositAsset(let mint) {
+    check(mint == nil, "an asset named twice is refused, as WalletError")
 }
 
 let stranger = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
@@ -218,6 +266,42 @@ do {
     check(recipient == stranger, "an unregistered recipient is refused before anything is proved")
 }
 
+// A shielded address is paid as given, without the registry: the spend gets
+// as far as this wallet's own balance, which is empty.
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: wallet.shieldedAddress(), amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "an empty wallet pays nobody")
+} catch WalletError.InsufficientPrivateBalance(let requested, let available) {
+    check(requested == 1 && available == 0, "a shielded address is a recipient the registry is not asked about")
+}
+do {
+    _ = try await wallet.prepareSpend(
+        payments: [.shielded(recipient: stranger, amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "a Solana address is not a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is refused, with the address")
+}
+
+// An address the application was handed is checked against the registry
+// before it is paid. Nobody registered this one.
+let handed = try await wallet.checkShieldedAddress(address: wallet.shieldedAddress())
+check(handed == .notRegistered, "a handed shielded address is checked against the registry")
+do {
+    _ = try await wallet.checkShieldedAddress(address: stranger)
+    check(false, "a Solana address cannot be checked as a shielded address")
+} catch WalletError.InvalidShieldedAddress(let value) {
+    check(value == stranger, "a malformed shielded address is not checked")
+}
+
 let saved = try await wallet.exportKeys()
 check(saved.owner == account, "exported keys record their owner")
 let reopened = try await SprWallet.openWithKeys(
@@ -227,6 +311,23 @@ let reopened = try await SprWallet.openWithKeys(
     transport: transport
 )
 check(wallet.shieldedAddress() == reopened.shieldedAddress(), "the exported keys open the same wallet")
+
+// A scan leaves a checkpoint the application keeps: handed to the same
+// account opened again, its next scan starts from there.
+_ = try await wallet.scan()
+guard let kept = try await wallet.exportCheckpoint() else {
+    check(false, "a scan leaves a checkpoint to keep")
+    exit(1)
+}
+check(kept.through == 5 && kept.transactions == 0, "a checkpoint says how far it reads and how much it holds")
+let taken = try await reopened.restoreCheckpoint(checkpoint: kept.bytes)
+check(taken, "the same account opened again takes the checkpoint")
+do {
+    _ = try await reopened.restoreCheckpoint(checkpoint: Data([1, 2, 3]))
+    check(false, "bytes that are no checkpoint are refused")
+} catch WalletError.InvalidScanCheckpoint {
+    check(true, "bytes that are no checkpoint are refused, as WalletError")
+}
 
 do {
     _ = try await SprWallet.openWithKeys(

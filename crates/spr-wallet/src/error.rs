@@ -23,6 +23,8 @@ pub enum WalletError {
     AmountZero,
     #[error("spend must include at least one payment")]
     NoPayments,
+    #[error("deposit names {mint} more than once")]
+    DuplicateDepositAsset { mint: Pubkey },
     #[error("fewer than two free plain UTXOs of {mint} to merge")]
     NothingToMerge { mint: Pubkey },
     #[error("merging is not enabled for this account")]
@@ -64,6 +66,8 @@ pub enum WalletError {
         current_height: u64,
         last_valid_block_height: u64,
     },
+    #[error("scan checkpoint is malformed, of another version, or of other keys")]
+    InvalidScanCheckpoint,
     #[error("prover response is not a valid proof of the pinned key")]
     ProofMalformed,
     #[error("proof verification failed")]

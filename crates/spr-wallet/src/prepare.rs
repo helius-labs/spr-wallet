@@ -10,20 +10,20 @@ use solana_pubkey::Pubkey;
 use spr_client::{
     assemble, transaction_size,
     user_registry::{
-        build_registration_transaction_sync, fetch_user_record_optional_checked,
-        resolved_address_from_record, set_merge_encryption_instruction,
+        build_registration_transaction_sync, check_shielded_address,
+        fetch_user_record_optional_checked, resolved_address_from_record,
+        set_merge_encryption_instruction, RegisteredAddress,
     },
-    BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, HistoryFilters,
-    InstructionProof, MergeSubmission, MerkleContext, MerkleProof, NonInclusionProof, Rpc,
-    SignedPrivateTransaction, SpendProof, Submission, TransactionSize, UnsignedMessage,
-    MERGE_CU_LIMIT, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    BlockingIndexer, BlockingRpc, ClientError, ComputeBudgetConfig, DepositEntry, DepositRequest,
+    DepositSource, HistoryFilters, InstructionProof, MergeSubmission, MerkleContext, MerkleProof,
+    NonInclusionProof, Rpc, SignedPrivateTransaction, SpendProof, Submission, TransactionSize,
+    UnsignedMessage, MERGE_CU_LIMIT, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
-use spr_instruction::instruction::{
-    AssetDeposit, CreateAssociatedTokenAccount, CreateSplInterface, Deposit, DepositAsset,
-    DepositSplAccounts, Transact,
-};
+use spr_instruction::instruction::{CreateAssociatedTokenAccount, DepositBuildError, Transact};
 use spr_interface::{
-    instruction::instruction_data::transact::TransactProof, pda, state::ProtocolConfig,
+    instruction::{instruction_data::transact::TransactProof, MAX_DEPOSIT_ASSETS},
+    pda,
+    state::ProtocolConfig,
     MAX_INPUT_TREES, PROGRAM_ID_PUBKEY,
 };
 use spr_keypair::ShieldedAddress;
@@ -34,19 +34,55 @@ use spr_transaction::{
     },
     is_spend_eligible, max_spend_inputs_for_outputs, select_merge, select_spend_with_limit,
     utxo::SppProofInputUtxo,
-    TransactionError, WalletUtxo,
+    TransactionError, WalletUtxo, SOL_MINT,
 };
 use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme, UserRecord};
 
 use crate::{
     error::WalletError,
-    pending::{Operation, Payment, PreparedTransaction, PreparingGuard},
+    pending::{DepositAmount, Operation, Payment, PreparedTransaction, PreparingGuard},
     wallet::Wallet,
 };
 
 const CREATE_TOKEN_ACCOUNT_UNITS: u32 = 40_000;
 const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
 const MERGE_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+/// The pool's instructions of a deposit into this wallet's private balance,
+/// for a caller that puts them in a transaction of its own: a multisig or a
+/// program that signs for the depositor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepositInstructions {
+    /// The creation of each interface in `created_spl_interfaces`, then the
+    /// one `deposit`. The depositor signs every one.
+    pub instructions: Vec<Instruction>,
+    pub depositor: Pubkey,
+    /// One entry per asset, in the order asked for.
+    pub deposits: Vec<DepositAmount>,
+    /// The mints the pool had not registered: the depositor creates their
+    /// interface, and pays its rent.
+    pub created_spl_interfaces: Vec<Pubkey>,
+}
+
+/// A deposit as the wallet settled it, for the SDK's builder to build.
+struct DepositPlan {
+    depositor: Pubkey,
+    tree: Pubkey,
+    entries: Vec<DepositEntry>,
+    deposits: Vec<DepositAmount>,
+    created_spl_interfaces: Vec<Pubkey>,
+}
+
+impl DepositPlan {
+    fn request<'a>(&'a self, recipient: &'a ShieldedAddress) -> DepositRequest<'a> {
+        DepositRequest {
+            recipient,
+            depositor: self.depositor,
+            tree: self.tree,
+            entries: &self.entries,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegistrationStatus {
@@ -69,6 +105,50 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         } else {
             RegistrationStatus::Conflict
         })
+    }
+
+    /// What the user registry says of a shielded address the caller was
+    /// handed, before paying it with [`Payment::Shielded`]: its account has
+    /// no record, the record publishes these keys, or it publishes others,
+    /// with the address it publishes now.
+    ///
+    /// A spend does not run this. It is the caller's check to run and to act
+    /// on: an address that was replaced is stale or damaged, and a payment to
+    /// it may be lost.
+    ///
+    /// The answer is the RPC's record, and the caught-up indexer must hold
+    /// the same keys, as for a payment by account: one server alone cannot
+    /// name the address a caller is told to use.
+    pub fn check_shielded_address(
+        &self,
+        address: &ShieldedAddress,
+    ) -> Result<RegisteredAddress, WalletError> {
+        let status = check_shielded_address(&self.client, address)?;
+        let published = match status {
+            RegisteredAddress::NotRegistered => None,
+            RegisteredAddress::Current => Some(*address),
+            RegisteredAddress::Replaced { current } => Some(current),
+        };
+        let owner = address.solana_address()?;
+        let indexed = self
+            .client
+            .get_user_records(vec![owner], Some(self.caught_up()?))?
+            .records;
+        let [indexed] = indexed.as_slice() else {
+            return Err(ClientError::Rpc("inconsistent user records response".into()).into());
+        };
+        let agrees = match (published, indexed) {
+            (None, None) => true,
+            (Some(published), Some(indexed)) => {
+                indexed.nullifier_pubkey == published.nullifier_pubkey
+                    && indexed.viewing_pubkey == *published.viewing_pubkey.as_bytes()
+            }
+            _ => false,
+        };
+        if !agrees {
+            return Err(WalletError::RecipientKeysMismatch { recipient: owner });
+        }
+        Ok(status)
     }
 
     pub fn prepare_registration(
@@ -115,9 +195,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         )))
     }
 
+    /// Prepare the owner's opt in to (or out of) merges, with `fee_payer`
+    /// paying the fee, or the owner when `None`. The owner signs either way:
+    /// the record is its own.
     pub fn prepare_merging(
         &self,
         enabled: bool,
+        fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
         let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? else {
@@ -145,7 +229,8 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             ComputeBudgetConfig::for_instruction_count(1),
             self.effective_priority_fee(priority_fee_lamports),
         );
-        let unsigned = UnsignedMessage::compile(&self.owner, vec![instruction], blockhash, budget)?;
+        let payer = fee_payer.unwrap_or(self.owner);
+        let unsigned = UnsignedMessage::compile(&payer, vec![instruction], blockhash, budget)?;
         Ok(Some(self.state().insert_prepared(
             self.id,
             Operation::Merging { enabled },
@@ -153,71 +238,139 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         )))
     }
 
+    /// Prepare a deposit of `depositor`'s public funds into this wallet's
+    /// private balance: one output per entry of `deposits`, of up to five
+    /// different assets, each named once.
+    ///
+    /// `depositor` is the wallet's owner when `None`. Another account can
+    /// deposit just as well: the pool credits the shielded address the
+    /// deposit names, whoever pays. `fee_payer` is the depositor when `None`.
+    /// The depositor and the fee payer sign; the owner signs only as one of
+    /// them.
+    ///
+    /// A mint the pool has not registered gets its interface created first,
+    /// by the depositor, where the protocol lets it.
+    ///
+    /// The message is the SDK's ([`SprClient::deposit_message`](spr_client::SprClient::deposit_message)):
+    /// its compute ceiling grows with the outputs, and a deposit too large
+    /// for a transaction is refused before a blockhash is read.
     pub fn prepare_deposit(
         &self,
-        mint: Option<Pubkey>,
-        amount: u64,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<Pubkey>,
+        fee_payer: Option<Pubkey>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<PreparedTransaction, WalletError> {
-        if amount == 0 {
-            return Err(WalletError::AmountZero);
-        }
-        let (asset, registered) = self.resolve_for_deposit(mint)?;
-        let mut instructions = Vec::with_capacity(2);
-        if let (false, Some(token_program)) = (registered, asset.token_program) {
-            self.check_spl_interface_creation(asset.mint)?;
-            instructions.push(
-                CreateSplInterface {
-                    authority: self.owner,
-                    mint: asset.mint,
-                    token_program,
-                }
-                .instruction(),
-            );
-        }
-        let deposit_asset = match asset.token_program {
-            None => DepositAsset::Sol,
-            Some(token_program) => DepositAsset::Spl(DepositSplAccounts {
-                mint: asset.mint,
-                user_token: pda::associated_token_address_with_program(
-                    &self.owner,
-                    &asset.mint,
-                    &token_program,
-                ),
-                token_program,
-            }),
-        };
-        let address = self.keys.shielded_address();
-        let output_tree_id = self.resolve_output_tree_id()?;
-        instructions.push(
-            Deposit {
-                tree: pda::tree(output_tree_id),
-                depositor: self.owner,
-                deposits: vec![AssetDeposit {
-                    asset: deposit_asset,
-                    view_tag: address.viewing_pubkey.u(),
-                    owner: address.owner_hash()?,
-                    amount,
-                    memo: None,
-                }],
-            }
-            .instruction()?,
-        );
-        let blockhash = self.client.get_latest_blockhash()?;
-        let budget = with_priority_fee(
-            ComputeBudgetConfig::for_instruction_count(instructions.len()),
-            self.effective_priority_fee(priority_fee_lamports),
-        );
-        let unsigned = UnsignedMessage::compile(&self.owner, instructions, blockhash, budget)?;
+        let plan = self.plan_deposit(deposits, depositor)?;
+        let payer = fee_payer.unwrap_or(plan.depositor);
+        let unsigned = self
+            .client
+            .deposit_message(&plan.request(self.keys.shielded_address()), payer)?;
+        let budget = with_priority_fee(unsigned.compute_budget, priority_fee_lamports);
+        let unsigned = recompile_message(unsigned, payer, Vec::new(), Vec::new(), budget)?;
         Ok(self.state().insert_prepared(
             self.id,
             Operation::Deposit {
-                mint: asset.mint,
-                amount,
-                creates_spl_interface: !registered,
+                depositor: plan.depositor,
+                deposits: plan.deposits,
+                created_spl_interfaces: plan.created_spl_interfaces,
             },
             unsigned,
         ))
+    }
+
+    /// The instructions [`Self::prepare_deposit`] compiles, and no message:
+    /// for a depositor that cannot sign a transaction of its own, such as a
+    /// multisig vault, whose caller wraps them.
+    ///
+    /// Nothing is kept of them: no pending entry, nothing reserved. A caller
+    /// that sent them follows the transaction with
+    /// [`ReconcileTarget::Signature`](crate::ReconcileTarget::Signature).
+    pub fn deposit_instructions(
+        &self,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<Pubkey>,
+    ) -> Result<DepositInstructions, WalletError> {
+        let plan = self.plan_deposit(deposits, depositor)?;
+        let instructions = plan.request(self.keys.shielded_address()).instructions()?;
+        Ok(DepositInstructions {
+            instructions,
+            depositor: plan.depositor,
+            deposits: plan.deposits,
+            created_spl_interfaces: plan.created_spl_interfaces,
+        })
+    }
+
+    /// What the wallet decides of a deposit before the SDK builds it: who
+    /// deposits, each asset's token program, which interfaces the depositor
+    /// creates, and the tree the outputs go to.
+    fn plan_deposit(
+        &self,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<Pubkey>,
+    ) -> Result<DepositPlan, WalletError> {
+        let depositor = depositor.unwrap_or(self.owner);
+        if deposits.is_empty() {
+            return Err(DepositBuildError::EmptyBatch.into());
+        }
+        // Each entry is an asset of its own, so more entries than the pool
+        // takes assets can never build: said before anything is read.
+        if deposits.len() > MAX_DEPOSIT_ASSETS {
+            return Err(DepositBuildError::TooManyAssets {
+                count: deposits.len(),
+                max: MAX_DEPOSIT_ASSETS,
+            }
+            .into());
+        }
+        if deposits.iter().any(|deposit| deposit.amount == 0) {
+            return Err(WalletError::AmountZero);
+        }
+
+        let mut named = Vec::with_capacity(deposits.len());
+        let mut created_spl_interfaces = Vec::new();
+        let mut entries = Vec::with_capacity(deposits.len());
+        for deposit in &deposits {
+            let (asset, registered) = self.resolve_for_deposit(deposit.mint)?;
+            if named
+                .iter()
+                .any(|kept: &DepositAmount| kept.mint.unwrap_or(SOL_MINT) == asset.mint)
+            {
+                return Err(WalletError::DuplicateDepositAsset { mint: asset.mint });
+            }
+            let source = match asset.token_program {
+                None => DepositSource::Sol,
+                Some(token_program) => {
+                    if !registered {
+                        self.check_spl_interface_creation(asset.mint, depositor)?;
+                        created_spl_interfaces.push(asset.mint);
+                    }
+                    DepositSource::Spl {
+                        mint: asset.mint,
+                        token_program,
+                        // The depositor's associated token account.
+                        token_account: None,
+                        create_interface: !registered,
+                    }
+                }
+            };
+            entries.push(DepositEntry {
+                source,
+                amount: deposit.amount,
+                memo: None,
+            });
+            named.push(DepositAmount {
+                mint: asset.token_program.map(|_| asset.mint),
+                amount: deposit.amount,
+            });
+        }
+
+        Ok(DepositPlan {
+            depositor,
+            tree: pda::tree(self.resolve_output_tree_id()?),
+            entries,
+            deposits: named,
+            created_spl_interfaces,
+        })
     }
 
     pub fn prepare_spend(
@@ -235,7 +388,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
         let private_outputs = payments
             .iter()
-            .filter(|p| matches!(p, Payment::Private { .. }))
+            .filter(|p| matches!(p, Payment::Private { .. } | Payment::Shielded { .. }))
             .count();
         let (cap_with_change, cap_exact) = spend_input_caps(self.max_spend_inputs, private_outputs);
         let (inputs, guard) = self.scan_and_reserve(|utxos, reserved| {
@@ -252,14 +405,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let mut tx = ConfidentialTransaction::new(inputs, payer)?;
         let mut settlements = Vec::new();
         for payment in &payments {
-            match *payment {
-                Payment::Private { recipient, amount } => {
-                    let address = &recipients[&recipient];
-                    match asset.token_program {
-                        None => tx.transfer_sol(address, amount)?,
-                        Some(_) => tx.transfer(address, asset.mint, amount)?,
-                    };
-                }
+            let (address, amount) = match *payment {
+                Payment::Private { recipient, amount } => (recipients[&recipient], amount),
+                Payment::Shielded { recipient, amount } => (recipient, amount),
                 Payment::Public { recipient, amount } => {
                     settlements.push(tx.withdraw_to(
                         asset.mint,
@@ -267,8 +415,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                         recipient,
                         asset.token_program,
                     )?);
+                    continue;
                 }
-            }
+            };
+            match asset.token_program {
+                None => tx.transfer_sol(&address, amount)?,
+                Some(_) => tx.transfer(&address, asset.mint, amount)?,
+            };
         }
         let setup: Vec<_> = match asset.token_program {
             Some(token_program) => created
@@ -482,7 +635,11 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         Ok(missing)
     }
 
-    fn check_spl_interface_creation(&self, mint: Pubkey) -> Result<(), WalletError> {
+    fn check_spl_interface_creation(
+        &self,
+        mint: Pubkey,
+        authority: Pubkey,
+    ) -> Result<(), WalletError> {
         let address = pda::protocol_config();
         let account = self
             .client
@@ -492,7 +649,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let config = ProtocolConfig::from_account_bytes(&account.data)
             .map_err(|failure| ClientError::InvalidProtocolConfig(format!("{failure:?}")))?;
         if config.allows_permissionless_spl_interface_creation()
-            || config.check_protocol_authority(&self.owner).is_ok()
+            || config.check_protocol_authority(&authority).is_ok()
         {
             Ok(())
         } else {

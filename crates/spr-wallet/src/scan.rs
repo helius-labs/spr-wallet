@@ -10,7 +10,7 @@ use spr_transaction::{
 };
 
 use crate::{
-    checkpoint::{ResumableScan, ScanOutput},
+    checkpoint::{ExportedCheckpoint, ResumableScan, ScanCheckpoint, ScanOutput},
     error::WalletError,
     prepare::spend_input_caps,
     wallet::Wallet,
@@ -136,6 +136,52 @@ impl ScanResult {
 }
 
 impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
+    /// The checkpoint the last scan left, or `None` before a scan has left
+    /// one: the first scan, or an RPC that reports no finalized slot.
+    pub fn export_checkpoint(&self) -> Option<ExportedCheckpoint> {
+        // Encoded where it is kept: a copy would take the decryptions cached
+        // beside it too, which the bytes leave out.
+        let state = self.state();
+        let checkpoint = state.scan_checkpoint.as_ref()?;
+        Some(ExportedCheckpoint {
+            through: checkpoint.through,
+            transactions: checkpoint.transaction_count(),
+            bytes: checkpoint.export(),
+        })
+    }
+
+    /// Take a checkpoint an earlier [`Self::export_checkpoint`] gave, so the
+    /// next scan resumes from it. `true` when it is the one the wallet now
+    /// holds; `false` when the wallet already holds one at least as far
+    /// along.
+    ///
+    /// Bytes that are malformed, of another version, of other keys, or that
+    /// changed since they were exported fail with
+    /// [`WalletError::InvalidScanCheckpoint`] and change nothing: the next
+    /// scan then reads the whole history, which is always right.
+    ///
+    /// A checkpoint is of one cluster, and does not say which. The
+    /// application keeps one per cluster. It is also trusted as the wallet's
+    /// own earlier reading: the bytes carry a digest that catches damage,
+    /// not a party that rewrites them, so a caller restores only bytes it
+    /// stored itself.
+    pub fn restore_checkpoint(&self, bytes: &[u8]) -> Result<bool, WalletError> {
+        let checkpoint = ScanCheckpoint::import(bytes).ok_or(WalletError::InvalidScanCheckpoint)?;
+        if !checkpoint.is_of(&self.keys)? {
+            return Err(WalletError::InvalidScanCheckpoint);
+        }
+        let mut state = self.state();
+        let further = state
+            .scan_checkpoint
+            .as_ref()
+            .is_some_and(|kept| kept.through >= checkpoint.through);
+        if further {
+            return Ok(false);
+        }
+        state.scan_checkpoint = Some(checkpoint);
+        Ok(true)
+    }
+
     /// Scan the indexer caught up to the RPC's confirmed slot.
     pub fn scan(&self) -> Result<ScanResult, WalletError> {
         const MAX_SCAN_RETRIES: usize = 4;

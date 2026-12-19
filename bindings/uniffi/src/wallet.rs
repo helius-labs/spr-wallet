@@ -13,8 +13,9 @@ use crate::{
     transport::{self, SprTransport},
     types::{
         parse_opt_pubkey, parse_pending_id, parse_pubkey, parse_signature_bytes,
-        parse_signature_str, Operation, Payment, PendingTransaction, RegistrationStatus,
-        ScanResult, TransactionOutcome, TransactionSignature, WalletConfig, WalletKeys,
+        parse_signature_str, DepositAmount, DepositInstructions, Operation, Payment,
+        PendingTransaction, RegistrationStatus, ScanResult, TransactionOutcome,
+        TransactionSignature, WalletConfig, WalletKeys,
     },
     worker,
 };
@@ -179,6 +180,15 @@ impl SprWallet {
     }
 }
 
+fn parse_deposits(
+    deposits: Vec<DepositAmount>,
+) -> Result<Vec<spr_wallet::DepositAmount>, WalletError> {
+    deposits
+        .into_iter()
+        .map(spr_wallet::DepositAmount::try_from)
+        .collect()
+}
+
 fn apply_config(
     wallet: Wallet<SolanaRpc>,
     config: &WalletConfig,
@@ -258,6 +268,46 @@ impl SprWallet {
         self.call(|wallet| Ok(wallet.scan()?.into())).await
     }
 
+    /// What the user registry says of a shielded address the application was
+    /// handed, before it is paid with `Payment.Shielded`. A spend does not run
+    /// this: it is the application's check to run, when an address is entered
+    /// and again before sending. `Replaced` names the address to use.
+    ///
+    /// The RPC and the indexer must hold the same record; when they do not,
+    /// this fails with `RecipientKeysMismatch` and gives neither's answer.
+    pub async fn check_shielded_address(
+        &self,
+        address: String,
+    ) -> Result<crate::types::RegisteredAddress, WalletError> {
+        self.call(move |wallet| {
+            let address = crate::types::parse_shielded_address(address)?;
+            Ok(wallet.check_shielded_address(&address)?.into())
+        })
+        .await
+    }
+
+    /// The checkpoint the last scan left, to keep between launches. `None`
+    /// before a scan has left one.
+    pub async fn export_checkpoint(
+        &self,
+    ) -> Result<Option<crate::types::ScanCheckpoint>, WalletError> {
+        self.call(|wallet| Ok(wallet.export_checkpoint().map(Into::into)))
+            .await
+    }
+
+    /// Take the `bytes` of a checkpoint exported earlier, so the next scan
+    /// resumes from it. `true` when the wallet now holds it, `false` when it
+    /// already holds one at least as far along. Bytes that are malformed, of
+    /// another version or of other keys fail with `InvalidScanCheckpoint`
+    /// and change nothing: the next scan reads the whole history.
+    ///
+    /// A checkpoint is of one cluster and does not say which: keep one per
+    /// cluster, and restore only bytes the application stored itself.
+    pub async fn restore_checkpoint(&self, checkpoint: Vec<u8>) -> Result<bool, WalletError> {
+        self.call(move |wallet| Ok(wallet.restore_checkpoint(&checkpoint)?))
+            .await
+    }
+
     pub async fn prepare_registration(
         &self,
         enable_merging: bool,
@@ -274,21 +324,50 @@ impl SprWallet {
     pub async fn prepare_merging(
         &self,
         enabled: bool,
+        fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<Arc<PreparedTransaction>>, WalletError> {
-        self.prepare_opt(move |wallet| Ok(wallet.prepare_merging(enabled, priority_fee_lamports)?))
-            .await
+        self.prepare_opt(move |wallet| {
+            let fee_payer = parse_opt_pubkey(fee_payer)?;
+            Ok(wallet.prepare_merging(enabled, fee_payer, priority_fee_lamports)?)
+        })
+        .await
     }
 
+    /// A deposit of `depositor`'s public funds into this wallet's private
+    /// balance, one output per entry of `deposits`: up to five different
+    /// assets, each named once. `depositor` is the wallet's account when
+    /// `None`, and `fee_payer` the depositor. Those two sign.
     pub async fn prepare_deposit(
         &self,
-        mint: Option<String>,
-        amount: u64,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<String>,
+        fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         self.prepare(move |wallet| {
-            let mint = parse_opt_pubkey(mint)?;
-            Ok(wallet.prepare_deposit(mint, amount, priority_fee_lamports)?)
+            let deposits = parse_deposits(deposits)?;
+            let depositor = parse_opt_pubkey(depositor)?;
+            let fee_payer = parse_opt_pubkey(fee_payer)?;
+            Ok(wallet.prepare_deposit(deposits, depositor, fee_payer, priority_fee_lamports)?)
+        })
+        .await
+    }
+
+    /// The instructions `prepare_deposit` compiles, and no message: for a
+    /// depositor that cannot sign a transaction of its own, such as a
+    /// multisig vault, whose application wraps them. Nothing is kept of
+    /// them; follow the transaction that carries them with
+    /// `reconcile_signature`.
+    pub async fn deposit_instructions(
+        &self,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<String>,
+    ) -> Result<DepositInstructions, WalletError> {
+        self.call(move |wallet| {
+            let deposits = parse_deposits(deposits)?;
+            let depositor = parse_opt_pubkey(depositor)?;
+            Ok(wallet.deposit_instructions(deposits, depositor)?.into())
         })
         .await
     }

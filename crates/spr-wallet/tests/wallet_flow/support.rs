@@ -16,8 +16,8 @@ use spr_interface::{
     PROGRAM_ID_PUBKEY,
 };
 use spr_wallet::{
-    derivation_message, HistoryKind, Operation, Payment, PreparedTransaction, RegistrationStatus,
-    TransactionOutcome, Wallet, SOL_MINT,
+    derivation_message, DepositAmount, HistoryKind, Operation, Payment, PreparedTransaction,
+    RegistrationStatus, TransactionOutcome, Wallet, SOL_MINT,
 };
 
 pub const FUNDING: u64 = 1_000_000_000;
@@ -29,6 +29,11 @@ pub const SPLIT: u64 = 1_000_000;
 pub const FEES: u64 = 20_000_000;
 
 pub type LiveWallet = Wallet<SolanaRpc>;
+
+/// A deposit of one asset, SOL when `mint` is `None`.
+pub fn deposit_of(mint: Option<Pubkey>, amount: u64) -> Vec<DepositAmount> {
+    vec![DepositAmount::new(mint, amount)]
+}
 
 pub fn required(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("set {name}"))

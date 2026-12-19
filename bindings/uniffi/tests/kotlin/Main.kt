@@ -3,8 +3,10 @@
 // Kotlin answers the wallet, calls are suspended, and failures are caught as
 // `WalletException`. No network: the transport answers every request itself.
 
+import dev.helius.spr.DepositAmount
 import dev.helius.spr.Operation
 import dev.helius.spr.Payment
+import dev.helius.spr.RegisteredAddress
 import dev.helius.spr.RegistrationStatus
 import dev.helius.spr.SprTransport
 import dev.helius.spr.SprWallet
@@ -41,6 +43,8 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
         if (fails) throw TransportException.Failed("connection refused", null)
         val id = Regex("\"id\":(\"[^\"]*\"|\\d+)").find(call)?.groupValues?.get(1) ?: "0"
         val result = when {
+            request.url.startsWith("https://indexer.example/") && method == "getUserRecords" ->
+                """{"context":{"blockTime":0,"slot":5},"records":[null]}"""
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
@@ -185,9 +189,14 @@ fun main() = runBlocking {
         "the signed transaction holds a slot for its signer",
     )
 
-    val deposit = wallet.prepareDeposit(null, 1_000uL, null)
+    val deposit = wallet.prepareDeposit(listOf(DepositAmount(null, 1_000uL)), null, null, null)
     check(
-        deposit.operation() == Operation.Deposit(mint = null, amount = 1_000uL, createsSplInterface = false),
+        deposit.operation() ==
+            Operation.Deposit(
+                depositor = account,
+                deposits = listOf(DepositAmount(null, 1_000uL)),
+                createdSplInterfaces = emptyList(),
+            ),
         "a prepared transaction says what it does",
     )
     wallet.cancel(deposit)
@@ -198,6 +207,30 @@ fun main() = runBlocking {
         check(true, "cancelling twice is refused, as WalletException")
     }
 
+    // Another account's public funds with a sponsor paying: those two sign,
+    // and the wallet's own account is not asked.
+    val depositor = "SysvarRent111111111111111111111111111111111"
+    val sponsor = "SysvarC1ock11111111111111111111111111111111"
+    val funded = wallet.prepareDeposit(listOf(DepositAmount(null, 500uL)), depositor, sponsor, null)
+    check(
+        funded.feePayer() == sponsor && funded.signers() == listOf(sponsor, depositor),
+        "a deposit from another account is signed by it and by the fee payer",
+    )
+    wallet.cancel(funded)
+    val depositInstructions = wallet.depositInstructions(listOf(DepositAmount(null, 500uL)), depositor)
+    check(
+        depositInstructions.instructions.size == 1 &&
+            depositInstructions.instructions[0].accounts.filter { it.isSigner }.map { it.pubkey } ==
+            listOf(depositor),
+        "a deposit's instructions come with no message, for the depositor to sign",
+    )
+    try {
+        wallet.prepareDeposit(listOf(DepositAmount(null, 1uL), DepositAmount(null, 2uL)), null, null, null)
+        check(false, "an asset named twice is refused")
+    } catch (failure: WalletException.DuplicateDepositAsset) {
+        check(failure.mint == null, "an asset named twice is refused, as WalletException")
+    }
+
     val strangerKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val stranger = base58(strangerKeys.public.encoded.takeLast(32).toByteArray())
     try {
@@ -205,6 +238,37 @@ fun main() = runBlocking {
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
         check(failure.recipient == stranger, "an unregistered recipient is refused before anything is proved")
+    }
+
+    // A shielded address is paid as given, without the registry: the spend
+    // gets as far as this wallet's own balance, which is empty.
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(wallet.shieldedAddress(), 1uL)), null, null, null)
+        check(false, "an empty wallet pays nobody")
+    } catch (failure: WalletException.InsufficientPrivateBalance) {
+        check(
+            failure.requested == 1uL && failure.available == 0uL,
+            "a shielded address is a recipient the registry is not asked about",
+        )
+    }
+    try {
+        wallet.prepareSpend(listOf(Payment.Shielded(stranger, 1uL)), null, null, null)
+        check(false, "a Solana address is not a shielded address")
+    } catch (failure: WalletException.InvalidShieldedAddress) {
+        check(failure.value == stranger, "a malformed shielded address is refused, with the address")
+    }
+
+    // An address the application was handed is checked against the registry
+    // before it is paid. Nobody registered this one.
+    check(
+        wallet.checkShieldedAddress(wallet.shieldedAddress()) == RegisteredAddress.NotRegistered,
+        "a handed shielded address is checked against the registry",
+    )
+    try {
+        wallet.checkShieldedAddress(stranger)
+        check(false, "a Solana address cannot be checked as a shielded address")
+    } catch (failure: WalletException.InvalidShieldedAddress) {
+        check(failure.value == stranger, "a malformed shielded address is not checked")
     }
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
@@ -225,6 +289,29 @@ fun main() = runBlocking {
         wallet.shieldedAddress() == reopened.shieldedAddress(),
         "the exported keys open the same wallet",
     )
+
+    // A scan leaves a checkpoint the application keeps: handed to the same
+    // account opened again, its next scan starts from there.
+    wallet.scan()
+    val kept = wallet.exportCheckpoint()
+    if (kept == null) {
+        check(false, "a scan leaves a checkpoint to keep")
+        return@runBlocking
+    }
+    check(
+        kept.through == 5uL && kept.transactions == 0uL,
+        "a checkpoint says how far it reads and how much it holds",
+    )
+    check(
+        reopened.restoreCheckpoint(kept.bytes),
+        "the same account opened again takes the checkpoint",
+    )
+    try {
+        reopened.restoreCheckpoint(byteArrayOf(1, 2, 3))
+        check(false, "bytes that are no checkpoint are refused")
+    } catch (failure: WalletException.InvalidScanCheckpoint) {
+        check(true, "bytes that are no checkpoint are refused, as WalletException")
+    }
 
     try {
         SprWallet.openWithKeys(config, stranger, saved, transport)

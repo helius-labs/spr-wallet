@@ -9,7 +9,7 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{BlockingIndexer, BlockingRpc, UnsignedMessage};
-use spr_keypair::PublicKey;
+use spr_keypair::{PublicKey, ShieldedAddress, SHIELDED_ADDRESS_LEN};
 use wincode::{config::DefaultConfig, SchemaRead, SchemaWrite};
 
 use crate::{
@@ -59,21 +59,56 @@ impl FromStr for PendingId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Payment {
-    Private { recipient: Pubkey, amount: u64 },
-    Public { recipient: Pubkey, amount: u64 },
+    /// A private payment to the shielded address the user registry publishes
+    /// for the account `recipient`.
+    Private {
+        recipient: Pubkey,
+        amount: u64,
+    },
+    /// A private payment to a shielded address taken as given: pasted,
+    /// scanned, or kept in an address book. The user registry is not asked,
+    /// so the address's account needs no registration, and nothing here
+    /// checks that the address is still the one its owner reads.
+    Shielded {
+        recipient: ShieldedAddress,
+        amount: u64,
+    },
+    Public {
+        recipient: Pubkey,
+        amount: u64,
+    },
 }
 
 impl Payment {
-    pub fn recipient(&self) -> Pubkey {
+    /// The Solana account the payment names. A shielded address is paid
+    /// whole and names none.
+    pub fn recipient(&self) -> Option<Pubkey> {
         match *self {
-            Self::Private { recipient, .. } | Self::Public { recipient, .. } => recipient,
+            Self::Private { recipient, .. } | Self::Public { recipient, .. } => Some(recipient),
+            Self::Shielded { .. } => None,
         }
     }
 
     pub fn amount(&self) -> u64 {
         match *self {
-            Self::Private { amount, .. } | Self::Public { amount, .. } => amount,
+            Self::Private { amount, .. }
+            | Self::Shielded { amount, .. }
+            | Self::Public { amount, .. } => amount,
         }
+    }
+}
+
+/// One asset of a deposit: `amount` of `mint` in base units, SOL when `mint`
+/// is `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepositAmount {
+    pub mint: Option<Pubkey>,
+    pub amount: u64,
+}
+
+impl DepositAmount {
+    pub fn new(mint: Option<Pubkey>, amount: u64) -> Self {
+        Self { mint, amount }
     }
 }
 
@@ -86,9 +121,12 @@ pub enum Operation {
         enabled: bool,
     },
     Deposit {
-        mint: Pubkey,
-        amount: u64,
-        creates_spl_interface: bool,
+        /// Whose public funds are deposited. It signs the transaction.
+        depositor: Pubkey,
+        /// One entry per asset, in the order asked for.
+        deposits: Vec<DepositAmount>,
+        /// The mints whose pool interface the depositor creates first.
+        created_spl_interfaces: Vec<Pubkey>,
     },
     Spend {
         mint: Pubkey,
@@ -254,8 +292,25 @@ struct JournalEntryV1 {
 
 #[derive(SchemaRead, SchemaWrite)]
 enum JournalPaymentV1 {
-    Private { recipient: [u8; 32], amount: u64 },
-    Public { recipient: [u8; 32], amount: u64 },
+    Private {
+        recipient: [u8; 32],
+        amount: u64,
+    },
+    Public {
+        recipient: [u8; 32],
+        amount: u64,
+    },
+    Shielded {
+        recipient: [u8; SHIELDED_ADDRESS_LEN],
+        amount: u64,
+    },
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct JournalDepositV1 {
+    /// `None` for SOL.
+    mint: Option<[u8; 32]>,
+    amount: u64,
 }
 
 #[derive(SchemaRead, SchemaWrite)]
@@ -267,9 +322,9 @@ enum JournalOperationV1 {
         enabled: bool,
     },
     Deposit {
-        mint: [u8; 32],
-        amount: u64,
-        creates_spl_interface: bool,
+        depositor: [u8; 32],
+        deposits: Vec<JournalDepositV1>,
+        created_spl_interfaces: Vec<[u8; 32]>,
     },
     Spend {
         mint: [u8; 32],
@@ -672,13 +727,22 @@ impl From<&Operation> for JournalOperationV1 {
             },
             Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
             Operation::Deposit {
-                mint,
-                amount,
-                creates_spl_interface,
+                depositor,
+                deposits,
+                created_spl_interfaces,
             } => Self::Deposit {
-                mint: mint.to_bytes(),
-                amount: *amount,
-                creates_spl_interface: *creates_spl_interface,
+                depositor: depositor.to_bytes(),
+                deposits: deposits
+                    .iter()
+                    .map(|deposit| JournalDepositV1 {
+                        mint: deposit.mint.map(|mint| mint.to_bytes()),
+                        amount: deposit.amount,
+                    })
+                    .collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .iter()
+                    .map(Pubkey::to_bytes)
+                    .collect(),
             },
             Operation::Spend {
                 mint,
@@ -690,6 +754,10 @@ impl From<&Operation> for JournalOperationV1 {
                     .iter()
                     .map(|payment| match *payment {
                         Payment::Private { recipient, amount } => JournalPaymentV1::Private {
+                            recipient: recipient.to_bytes(),
+                            amount,
+                        },
+                        Payment::Shielded { recipient, amount } => JournalPaymentV1::Shielded {
                             recipient: recipient.to_bytes(),
                             amount,
                         },
@@ -712,21 +780,32 @@ impl From<&Operation> for JournalOperationV1 {
     }
 }
 
-impl From<JournalOperationV1> for Operation {
-    fn from(operation: JournalOperationV1) -> Self {
-        match operation {
+impl TryFrom<JournalOperationV1> for Operation {
+    type Error = WalletError;
+
+    fn try_from(operation: JournalOperationV1) -> Result<Self, Self::Error> {
+        Ok(match operation {
             JournalOperationV1::Registration { enable_merging } => {
                 Self::Registration { enable_merging }
             }
             JournalOperationV1::Merging { enabled } => Self::Merging { enabled },
             JournalOperationV1::Deposit {
-                mint,
-                amount,
-                creates_spl_interface,
+                depositor,
+                deposits,
+                created_spl_interfaces,
             } => Self::Deposit {
-                mint: Pubkey::new_from_array(mint),
-                amount,
-                creates_spl_interface,
+                depositor: Pubkey::new_from_array(depositor),
+                deposits: deposits
+                    .into_iter()
+                    .map(|deposit| DepositAmount {
+                        mint: deposit.mint.map(Pubkey::new_from_array),
+                        amount: deposit.amount,
+                    })
+                    .collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .into_iter()
+                    .map(Pubkey::new_from_array)
+                    .collect(),
             },
             JournalOperationV1::Spend {
                 mint,
@@ -736,17 +815,24 @@ impl From<JournalOperationV1> for Operation {
                 mint: Pubkey::new_from_array(mint),
                 payments: payments
                     .into_iter()
-                    .map(|payment| match payment {
-                        JournalPaymentV1::Private { recipient, amount } => Payment::Private {
-                            recipient: Pubkey::new_from_array(recipient),
-                            amount,
-                        },
-                        JournalPaymentV1::Public { recipient, amount } => Payment::Public {
-                            recipient: Pubkey::new_from_array(recipient),
-                            amount,
-                        },
+                    .map(|payment| {
+                        Ok(match payment {
+                            JournalPaymentV1::Private { recipient, amount } => Payment::Private {
+                                recipient: Pubkey::new_from_array(recipient),
+                                amount,
+                            },
+                            JournalPaymentV1::Shielded { recipient, amount } => Payment::Shielded {
+                                recipient: ShieldedAddress::from_bytes(&recipient)
+                                    .map_err(|_| WalletError::InvalidPendingJournal)?,
+                                amount,
+                            },
+                            JournalPaymentV1::Public { recipient, amount } => Payment::Public {
+                                recipient: Pubkey::new_from_array(recipient),
+                                amount,
+                            },
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<Vec<_>, WalletError>>()?,
                 created_token_accounts: created_token_accounts
                     .into_iter()
                     .map(Pubkey::new_from_array)
@@ -756,7 +842,7 @@ impl From<JournalOperationV1> for Operation {
                 mint: Pubkey::new_from_array(mint),
                 amount,
             },
-        }
+        })
     }
 }
 
@@ -765,7 +851,7 @@ fn validate_journal_entry(
     journal_nullifiers: &mut HashSet<[u8; 32]>,
     journal_signatures: &mut HashSet<Signature>,
 ) -> Result<PendingEntry, WalletError> {
-    let operation = Operation::from(record.operation);
+    let operation = Operation::try_from(record.operation)?;
     let needs_indexing = operation.needs_indexing();
     match &operation {
         Operation::Registration { .. } | Operation::Merging { .. } => {
@@ -773,8 +859,14 @@ fn validate_journal_entry(
                 return Err(WalletError::InvalidPendingJournal);
             }
         }
-        Operation::Deposit { amount, .. } => {
-            if *amount == 0 || !record.reserved_nullifiers.is_empty() {
+        Operation::Deposit { deposits, .. } => {
+            let assets: HashSet<Option<Pubkey>> =
+                deposits.iter().map(|deposit| deposit.mint).collect();
+            if deposits.is_empty()
+                || deposits.iter().any(|deposit| deposit.amount == 0)
+                || assets.len() != deposits.len()
+                || !record.reserved_nullifiers.is_empty()
+            {
                 return Err(WalletError::InvalidPendingJournal);
             }
         }

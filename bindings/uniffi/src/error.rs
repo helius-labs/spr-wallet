@@ -23,6 +23,9 @@ pub enum WalletError {
     },
     AmountZero,
     NoPayments,
+    DuplicateDepositAsset {
+        mint: Option<String>,
+    },
     NothingToMerge {
         mint: Option<String>,
     },
@@ -50,6 +53,9 @@ pub enum WalletError {
     InvalidPubkey {
         value: String,
     },
+    InvalidShieldedAddress {
+        value: String,
+    },
     InvalidMaxSpendInputs {
         max_inputs: u64,
         limit: u64,
@@ -70,6 +76,7 @@ pub enum WalletError {
         current_height: u64,
         last_valid_block_height: u64,
     },
+    InvalidScanCheckpoint,
     ProverPolicyMissing,
     ProofMalformed,
     ProofInvalid,
@@ -109,6 +116,9 @@ impl From<spr_wallet::WalletError> for WalletError {
             },
             Core::AmountZero => Self::AmountZero,
             Core::NoPayments => Self::NoPayments,
+            Core::DuplicateDepositAsset { mint } => Self::DuplicateDepositAsset {
+                mint: mint_name(&mint),
+            },
             Core::NothingToMerge { mint } => Self::NothingToMerge {
                 mint: mint_name(&mint),
             },
@@ -157,6 +167,7 @@ impl From<spr_wallet::WalletError> for WalletError {
                 current_height,
                 last_valid_block_height,
             },
+            Core::InvalidScanCheckpoint => Self::InvalidScanCheckpoint,
             Core::ProofMalformed => Self::ProofMalformed,
             Core::ProofInvalid => Self::ProofInvalid,
             Core::TransactionTooLarge => Self::TransactionTooLarge,

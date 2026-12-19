@@ -21,8 +21,8 @@ pub use checkpoint::ExportedCheckpoint;
 pub use error::WalletError;
 pub use keys::{derivation_message, WalletKeys};
 pub use pending::{
-    DepositAmount, Operation, Payment, PendingId, PreparedTransaction, ReconcileTarget,
-    TransactionOutcome,
+    DepositAmount, Operation, Payment, PendingId, PendingStatus, PendingTransaction,
+    PreparedTransaction, ReconcileTarget, TransactionOutcome,
 };
 pub use prepare::{DepositInstructions, RegistrationStatus};
 pub use scan::{Balance, ScanResult};

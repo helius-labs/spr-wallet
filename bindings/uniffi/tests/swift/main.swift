@@ -13,12 +13,17 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
     private let fails: Bool
     private let lock = NSLock()
     private var asked: [String] = []
+    private var height: UInt64 = 1
     /// What `getLatestBlockhash` answers.
     let blockhash = "11111111111111111111111111111111"
 
     init(fails: Bool = false) { self.fails = fails }
 
     var methods: [String] { lock.withLock { asked } }
+    var blockHeight: UInt64 {
+        get { lock.withLock { height } }
+        set { lock.withLock { height = newValue } }
+    }
 
     func send(request: TransportRequest) async throws -> TransportResponse {
         let call = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] ?? [:]
@@ -32,6 +37,8 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
+        } else if method == "getBlockHeight" {
+            result = blockHeight
         } else if method == "getLatestBlockhash" {
             // Any 32 bytes in base58.
             result = ["context": ["slot": 5], "value": ["blockhash": blockhash, "lastValidBlockHeight": 100]]
@@ -333,6 +340,28 @@ do {
 } catch WalletError.InvalidWalletKeys {
     check(true, "exported keys cannot open another owner's wallet, as WalletError")
 }
+
+guard let sponsored = try await wallet.prepareRegistration(enableMerging: false, feePayer: stranger, priorityFeeLamports: nil) else {
+    check(false, "sponsored registration prepared")
+    exit(1)
+}
+_ = try await wallet.signedTransaction(
+    pending: sponsored,
+    signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: sponsored.message()))]
+)
+let journal = try await wallet.exportPending()
+check(!journal.isEmpty, "pending journal exports active entries")
+let restoredIds = try await reopened.restorePending(journal: journal)
+check(restoredIds.count == 2, "pending journal restores into reopened wallet")
+do {
+    _ = try await reopened.abandon(pendingId: restoredIds[1])
+    check(false, "abandon refuses an unexpired external transaction")
+} catch WalletError.PendingNotExpired {
+    check(true, "abandon refuses an unexpired external transaction, as WalletError")
+}
+transport.blockHeight = 101
+let abandoned = try await reopened.abandon(pendingId: restoredIds[1])
+check(abandoned == nil, "abandon releases an expired external transaction")
 
 await wallet.discard()
 do {

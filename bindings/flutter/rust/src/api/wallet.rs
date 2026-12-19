@@ -8,9 +8,10 @@ use crate::api::{
     error::WalletError,
     transport::{self, TransportOutcome},
     types::{
-        parse_opt_pubkey, parse_pubkey, parse_signature_bytes, parse_signature_str, Operation,
-        Payment, RegistrationStatus, ScanResult, TransactionOutcome, TransactionSignature,
-        TransportRequest, WalletConfig, WalletKeys,
+        parse_opt_pubkey, parse_pending_id, parse_pubkey, parse_signature_bytes,
+        parse_signature_str, Operation, Payment, PendingTransaction, RegistrationStatus,
+        ScanResult, TransactionOutcome, TransactionSignature, TransportRequest, WalletConfig,
+        WalletKeys,
     },
 };
 
@@ -37,6 +38,11 @@ pub fn derivation_message(solana_pubkey: String) -> Result<Vec<u8>, WalletError>
 pub struct PreparedTransaction(spr_wallet::PreparedTransaction);
 
 impl PreparedTransaction {
+    #[frb(sync, getter)]
+    pub fn pending_id(&self) -> String {
+        self.0.id().to_string()
+    }
+
     #[frb(sync, getter)]
     pub fn operation(&self) -> Operation {
         Operation::from(self.0.operation())
@@ -274,6 +280,53 @@ impl Wallet {
 
     pub fn cancel(&self, pending: &PreparedTransaction) -> Result<(), WalletError> {
         Ok(self.0.cancel(pending.0.id())?)
+    }
+
+    pub fn pending_transactions(&self) -> Vec<PendingTransaction> {
+        self.0
+            .pending_transactions()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn export_pending(&self) -> Vec<u8> {
+        self.0.export_pending()
+    }
+
+    pub fn restore_pending(&self, journal: Vec<u8>) -> Result<Vec<String>, WalletError> {
+        Ok(self
+            .0
+            .restore_pending(&journal)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect())
+    }
+
+    pub fn reconcile_pending_id(
+        &self,
+        pending_id: String,
+    ) -> Result<TransactionOutcome, WalletError> {
+        let id = parse_pending_id(&pending_id)?;
+        Ok(self.0.reconcile(id)?.into())
+    }
+
+    pub fn reconcile_external_id(
+        &self,
+        pending_id: String,
+        signature: String,
+    ) -> Result<TransactionOutcome, WalletError> {
+        let id = parse_pending_id(&pending_id)?;
+        let signature = parse_signature_str(&signature)?;
+        Ok(self
+            .0
+            .reconcile(ReconcileTarget::External { id, signature })?
+            .into())
+    }
+
+    pub fn abandon(&self, pending_id: String) -> Result<Option<TransactionOutcome>, WalletError> {
+        let id = parse_pending_id(&pending_id)?;
+        Ok(self.0.abandon(id)?.map(Into::into))
     }
 }
 

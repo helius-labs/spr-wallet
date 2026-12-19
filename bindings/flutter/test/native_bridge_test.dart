@@ -72,6 +72,7 @@ class _FixedDerivationSigner implements SolanaSigner {
 TransportResponse _cannedTransport(
   TransportRequest request, {
   int? outputTreeId = 2,
+  int blockHeight = 1,
 }) {
   final query = jsonDecode(utf8.decode(request.body)) as Map<String, dynamic>;
   final method = query['method'] as String? ?? '';
@@ -86,6 +87,8 @@ TransportResponse _cannedTransport(
     };
   } else if (method == 'getSlot') {
     result = 42;
+  } else if (method == 'getBlockHeight') {
+    result = blockHeight;
   } else if (method == 'getLatestBlockhash') {
     result = {
       'context': {'slot': 42},
@@ -197,5 +200,63 @@ void main() {
       wallet.cancel(pending!),
       throwsA(isA<WalletError_UnknownPendingTransaction>()),
     );
+  }, skip: skipReason);
+
+  test('native bridge exports, restores across restart, and abandons expired external tx', () async {
+    var blockHeight = 100;
+    Future<TransportResponse> transport(TransportRequest r) async =>
+        _cannedTransport(r, blockHeight: blockHeight);
+
+    final wallet = await SprWallet.open(
+      config: _config,
+      signer: _FixedDerivationSigner(),
+      transport: transport,
+    );
+    final keys = await wallet.exportKeys();
+
+    // Prepare a sponsored registration and export partially signed (External).
+    final sponsored = await wallet.prepareRegistration(feePayer: _ownerB);
+    expect(sponsored, isNotNull);
+    await wallet.signedTransaction(sponsored!, const []);
+
+    final listed = await wallet.pendingTransactions();
+    expect(listed, hasLength(1));
+    expect(listed.single.id, sponsored.pendingId);
+    expect(listed.single.status, const PendingStatus.external_());
+
+    final journal = await wallet.exportPending();
+    expect(journal, isNotEmpty);
+    await wallet.close();
+
+    // Reopen fresh wallet (simulating restart) and restore journal.
+    final reopened = await SprWallet.openWithKeys(
+      config: _config,
+      solanaPublicKey: _ownerA,
+      keys: keys,
+      transport: transport,
+    );
+    addTearDown(reopened.close);
+
+    final restoredIds = await reopened.restorePending(journal);
+    expect(restoredIds, hasLength(1));
+    expect((await reopened.pendingTransactions()).single.id, restoredIds.single);
+
+    // Corrupted journal bytes fail with InvalidPendingJournal.
+    await expectLater(
+      reopened.restorePending(Uint8List.fromList(const [1, 2, 3])),
+      throwsA(isA<WalletError_InvalidPendingJournal>()),
+    );
+
+    // Abandon refused while blockHeight <= lastValidBlockHeight (100).
+    await expectLater(
+      reopened.abandon(restoredIds.single),
+      throwsA(isA<WalletError_PendingNotExpired>()),
+    );
+
+    // Once blockHeight passes expiry, abandon releases the entry.
+    blockHeight = 101;
+    final outcome = await reopened.abandon(restoredIds.single);
+    expect(outcome, isNull);
+    expect(await reopened.pendingTransactions(), isEmpty);
   }, skip: skipReason);
 }

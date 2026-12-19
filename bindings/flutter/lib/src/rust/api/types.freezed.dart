@@ -890,6 +890,380 @@ as BigInt,
 }
 
 /// @nodoc
+mixin _$PendingStatus {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is PendingStatus);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'PendingStatus()';
+}
+
+
+}
+
+/// @nodoc
+class $PendingStatusCopyWith<$Res>  {
+$PendingStatusCopyWith(PendingStatus _, $Res Function(PendingStatus) __);
+}
+
+
+/// Adds pattern-matching-related methods to [PendingStatus].
+extension PendingStatusPatterns on PendingStatus {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( PendingStatus_Prepared value)?  prepared,TResult Function( PendingStatus_External value)?  external_,TResult Function( PendingStatus_Submitted value)?  submitted,TResult Function( PendingStatus_Confirmed value)?  confirmed,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case PendingStatus_Prepared() when prepared != null:
+return prepared(_that);case PendingStatus_External() when external_ != null:
+return external_(_that);case PendingStatus_Submitted() when submitted != null:
+return submitted(_that);case PendingStatus_Confirmed() when confirmed != null:
+return confirmed(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( PendingStatus_Prepared value)  prepared,required TResult Function( PendingStatus_External value)  external_,required TResult Function( PendingStatus_Submitted value)  submitted,required TResult Function( PendingStatus_Confirmed value)  confirmed,}){
+final _that = this;
+switch (_that) {
+case PendingStatus_Prepared():
+return prepared(_that);case PendingStatus_External():
+return external_(_that);case PendingStatus_Submitted():
+return submitted(_that);case PendingStatus_Confirmed():
+return confirmed(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( PendingStatus_Prepared value)?  prepared,TResult? Function( PendingStatus_External value)?  external_,TResult? Function( PendingStatus_Submitted value)?  submitted,TResult? Function( PendingStatus_Confirmed value)?  confirmed,}){
+final _that = this;
+switch (_that) {
+case PendingStatus_Prepared() when prepared != null:
+return prepared(_that);case PendingStatus_External() when external_ != null:
+return external_(_that);case PendingStatus_Submitted() when submitted != null:
+return submitted(_that);case PendingStatus_Confirmed() when confirmed != null:
+return confirmed(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  prepared,TResult Function()?  external_,TResult Function( String signature)?  submitted,TResult Function( String signature,  BigInt slot)?  confirmed,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case PendingStatus_Prepared() when prepared != null:
+return prepared();case PendingStatus_External() when external_ != null:
+return external_();case PendingStatus_Submitted() when submitted != null:
+return submitted(_that.signature);case PendingStatus_Confirmed() when confirmed != null:
+return confirmed(_that.signature,_that.slot);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  prepared,required TResult Function()  external_,required TResult Function( String signature)  submitted,required TResult Function( String signature,  BigInt slot)  confirmed,}) {final _that = this;
+switch (_that) {
+case PendingStatus_Prepared():
+return prepared();case PendingStatus_External():
+return external_();case PendingStatus_Submitted():
+return submitted(_that.signature);case PendingStatus_Confirmed():
+return confirmed(_that.signature,_that.slot);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  prepared,TResult? Function()?  external_,TResult? Function( String signature)?  submitted,TResult? Function( String signature,  BigInt slot)?  confirmed,}) {final _that = this;
+switch (_that) {
+case PendingStatus_Prepared() when prepared != null:
+return prepared();case PendingStatus_External() when external_ != null:
+return external_();case PendingStatus_Submitted() when submitted != null:
+return submitted(_that.signature);case PendingStatus_Confirmed() when confirmed != null:
+return confirmed(_that.signature,_that.slot);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class PendingStatus_Prepared extends PendingStatus {
+  const PendingStatus_Prepared(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is PendingStatus_Prepared);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'PendingStatus.prepared()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class PendingStatus_External extends PendingStatus {
+  const PendingStatus_External(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is PendingStatus_External);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'PendingStatus.external_()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class PendingStatus_Submitted extends PendingStatus {
+  const PendingStatus_Submitted({required this.signature}): super._();
+  
+
+ final  String signature;
+
+/// Create a copy of PendingStatus
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$PendingStatus_SubmittedCopyWith<PendingStatus_Submitted> get copyWith => _$PendingStatus_SubmittedCopyWithImpl<PendingStatus_Submitted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is PendingStatus_Submitted&&(identical(other.signature, signature) || other.signature == signature));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,signature);
+}
+
+@override
+String toString() {
+    return 'PendingStatus.submitted(signature: $signature)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $PendingStatus_SubmittedCopyWith<$Res> implements $PendingStatusCopyWith<$Res> {
+  factory $PendingStatus_SubmittedCopyWith(PendingStatus_Submitted value, $Res Function(PendingStatus_Submitted) _then) = _$PendingStatus_SubmittedCopyWithImpl;
+@useResult
+$Res call({
+ String signature
+});
+
+
+
+
+}
+/// @nodoc
+class _$PendingStatus_SubmittedCopyWithImpl<$Res>
+    implements $PendingStatus_SubmittedCopyWith<$Res> {
+  _$PendingStatus_SubmittedCopyWithImpl(this._self, this._then);
+
+  final PendingStatus_Submitted _self;
+  final $Res Function(PendingStatus_Submitted) _then;
+
+/// Create a copy of PendingStatus
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? signature = null,}) {
+  return _then(PendingStatus_Submitted(
+signature: null == signature ? _self.signature : signature // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class PendingStatus_Confirmed extends PendingStatus {
+  const PendingStatus_Confirmed({required this.signature, required this.slot}): super._();
+  
+
+ final  String signature;
+ final  BigInt slot;
+
+/// Create a copy of PendingStatus
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$PendingStatus_ConfirmedCopyWith<PendingStatus_Confirmed> get copyWith => _$PendingStatus_ConfirmedCopyWithImpl<PendingStatus_Confirmed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is PendingStatus_Confirmed&&(identical(other.signature, signature) || other.signature == signature)&&(identical(other.slot, slot) || other.slot == slot));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,signature,slot);
+}
+
+@override
+String toString() {
+    return 'PendingStatus.confirmed(signature: $signature, slot: $slot)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $PendingStatus_ConfirmedCopyWith<$Res> implements $PendingStatusCopyWith<$Res> {
+  factory $PendingStatus_ConfirmedCopyWith(PendingStatus_Confirmed value, $Res Function(PendingStatus_Confirmed) _then) = _$PendingStatus_ConfirmedCopyWithImpl;
+@useResult
+$Res call({
+ String signature, BigInt slot
+});
+
+
+
+
+}
+/// @nodoc
+class _$PendingStatus_ConfirmedCopyWithImpl<$Res>
+    implements $PendingStatus_ConfirmedCopyWith<$Res> {
+  _$PendingStatus_ConfirmedCopyWithImpl(this._self, this._then);
+
+  final PendingStatus_Confirmed _self;
+  final $Res Function(PendingStatus_Confirmed) _then;
+
+/// Create a copy of PendingStatus
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? signature = null,Object? slot = null,}) {
+  return _then(PendingStatus_Confirmed(
+signature: null == signature ? _self.signature : signature // ignore: cast_nullable_to_non_nullable
+as String,slot: null == slot ? _self.slot : slot // ignore: cast_nullable_to_non_nullable
+as BigInt,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$RegistrationStatus {
 
 

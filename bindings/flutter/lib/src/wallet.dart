@@ -314,6 +314,41 @@ class SprWallet {
   Future<void> cancel(PreparedTransaction transaction) =>
       _call(() => _wallet.cancel(pending: transaction));
 
+  /// Enumerate all active pending transactions held by this wallet.
+  Future<List<native.PendingTransaction>> pendingTransactions() =>
+      _call(_wallet.pendingTransactions);
+
+  /// Export a versioned, owner-bound binary journal of active post-prepare
+  /// pending transactions (`External`, `Submitted`, `Confirmed`) for durable
+  /// storage across restarts.
+  Future<Uint8List> exportPending() => _call(_wallet.exportPending);
+
+  /// Restore previously exported journal bytes into this wallet and return the
+  /// newly assigned pending transaction IDs.
+  Future<List<String>> restorePending(Uint8List journal) =>
+      _call(() => _wallet.restorePending(journal: journal));
+
+  /// Reconcile a previously submitted pending transaction by [pendingId].
+  Future<native.TransactionOutcome> reconcilePendingId(String pendingId) =>
+      _call(() => _wallet.reconcilePendingId(pendingId: pendingId));
+
+  /// Reconcile an externally broadcast pending transaction by [pendingId].
+  Future<native.TransactionOutcome> reconcileExternalId(
+    String pendingId,
+    String signature,
+  ) => _call(
+    () => _wallet.reconcileExternalId(
+      pendingId: pendingId,
+      signature: signature,
+    ),
+  );
+
+  /// Explicitly recover an expired `External` or `Submitted` transaction by
+  /// [pendingId]. Returns `null` when released without landing on chain, or
+  /// the [native.TransactionOutcome] when the transaction landed on chain.
+  Future<native.TransactionOutcome?> abandon(String pendingId) =>
+      _call(() => _wallet.abandon(pendingId: pendingId));
+
   /// [prepareRegistration], signed and submitted. `null` when already registered.
   Future<native.TransactionOutcome?> register({
     bool enableMerging = false,

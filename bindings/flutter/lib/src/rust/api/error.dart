@@ -67,6 +67,12 @@ sealed class WalletError with _$WalletError implements FrbException {
       WalletError_UnknownPendingTransaction;
   const factory WalletError.invalidPendingState({required String reason}) =
       WalletError_InvalidPendingState;
+  const factory WalletError.invalidPendingJournal() =
+      WalletError_InvalidPendingJournal;
+  const factory WalletError.pendingNotExpired({
+    required BigInt currentHeight,
+    required BigInt lastValidBlockHeight,
+  }) = WalletError_PendingNotExpired;
   const factory WalletError.proverPolicyMissing() =
       WalletError_ProverPolicyMissing;
   const factory WalletError.proofMalformed() = WalletError_ProofMalformed;

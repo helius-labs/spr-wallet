@@ -71,6 +71,8 @@ pub struct Transport {
     pub seen: Mutex<Vec<(bool, String, ThreadId)>>,
     /// The status and headers the RPC answers with, when not a result.
     pub rpc_refusal: Mutex<Option<(u16, HashMap<String, String>)>>,
+    /// The block height `getBlockHeight` answers with.
+    pub block_height: Mutex<u64>,
     /// The transactions the RPC was sent, as their bytes.
     pub sent: Mutex<Vec<Vec<u8>>>,
     /// How many requests, from the first, wait here before they are answered.
@@ -86,6 +88,7 @@ impl Transport {
             account: Mutex::default(),
             seen: Mutex::default(),
             rpc_refusal: Mutex::default(),
+            block_height: Mutex::new(1),
             sent: Mutex::default(),
             held: (Mutex::new(0), Condvar::new()),
         })
@@ -205,7 +208,7 @@ impl SprTransport for Transport {
         } else {
             match method.as_str() {
                 "getSlot" => serde_json::json!(RPC_SLOT),
-                "getBlockHeight" => serde_json::json!(1),
+                "getBlockHeight" => serde_json::json!(*self.block_height.lock().unwrap()),
                 "sendTransaction" => {
                     use base64::Engine;
                     let wire = base64::engine::general_purpose::STANDARD

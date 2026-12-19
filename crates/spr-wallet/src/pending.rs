@@ -1,13 +1,31 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+};
 
+use sha2::{Digest, Sha256};
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{BlockingIndexer, BlockingRpc, UnsignedMessage};
-use spr_keypair::{PublicKey, ShieldedAddress};
+use spr_keypair::{PublicKey, ShieldedAddress, SHIELDED_ADDRESS_LEN};
+use wincode::{config::DefaultConfig, SchemaRead, SchemaWrite};
 
-use crate::{asset::AssetCache, checkpoint::ScanCheckpoint, error::WalletError, wallet::Wallet};
+use crate::{
+    asset::AssetCache, checkpoint::ScanCheckpoint, error::WalletError, prepare::check_v1_size,
+    wallet::Wallet,
+};
+
+const JOURNAL_MAGIC: [u8; 4] = *b"SPRJ";
+const JOURNAL_VERSION: u8 = 1;
+/// The SHA-256 of the payload, kept before it. A journal that was damaged
+/// where it was stored and still decodes would restore another signature or
+/// other reservations than the wallet held; with the digest it is refused.
+/// It catches damage, not a party that rewrites the bytes and recomputes it.
+const JOURNAL_DIGEST_LEN: usize = 32;
+const MAX_JOURNAL_BYTES: usize = 1024 * 1024;
 
 /// Opaque wallet-local identifier for a pending transaction.
 ///
@@ -17,6 +35,32 @@ use crate::{asset::AssetCache, checkpoint::ScanCheckpoint, error::WalletError, w
 pub struct PendingId {
     wallet: u64,
     seq: u64,
+}
+
+impl fmt::Display for PendingId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.wallet, self.seq)
+    }
+}
+
+impl FromStr for PendingId {
+    type Err = WalletError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (wallet, seq) = value
+            .split_once(':')
+            .ok_or(WalletError::UnknownPendingTransaction)?;
+        let wallet = wallet
+            .parse::<u64>()
+            .map_err(|_| WalletError::UnknownPendingTransaction)?;
+        let seq = seq
+            .parse::<u64>()
+            .map_err(|_| WalletError::UnknownPendingTransaction)?;
+        if wallet == 0 || seq == 0 {
+            return Err(WalletError::UnknownPendingTransaction);
+        }
+        Ok(Self { wallet, seq })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +259,97 @@ impl TransactionOutcome {
     }
 }
 
+/// Lifecycle phase of an active pending transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingStatus {
+    /// Prepared locally and not yet submitted or exported.
+    Prepared,
+    /// Exported without the fee payer's signature for external/sponsored broadcast.
+    External,
+    /// Submitted (or currently in flight) under `signature`.
+    Submitted { signature: Signature },
+    /// Confirmed on Solana at `slot`, awaiting shielded-pool indexer persistence.
+    Confirmed { signature: Signature, slot: u64 },
+}
+
+/// Live snapshot of one active pending transaction held by [`Wallet`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingTransaction {
+    pub id: PendingId,
+    pub operation: Operation,
+    pub reserved_nullifiers: Vec<[u8; 32]>,
+    pub last_valid_block_height: u64,
+    pub status: PendingStatus,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct JournalV1 {
+    owner: [u8; 32],
+    entries: Vec<JournalEntryV1>,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct JournalEntryV1 {
+    operation: JournalOperationV1,
+    reserved_nullifiers: Vec<[u8; 32]>,
+    last_valid_block_height: u64,
+    status: JournalStatusV1,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+enum JournalPaymentV1 {
+    Private {
+        recipient: [u8; 32],
+        amount: u64,
+    },
+    Public {
+        recipient: [u8; 32],
+        amount: u64,
+    },
+    Shielded {
+        recipient: [u8; SHIELDED_ADDRESS_LEN],
+        amount: u64,
+    },
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+struct JournalDepositV1 {
+    /// `None` for SOL.
+    mint: Option<[u8; 32]>,
+    amount: u64,
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+enum JournalOperationV1 {
+    Registration {
+        enable_merging: bool,
+    },
+    Merging {
+        enabled: bool,
+    },
+    Deposit {
+        depositor: [u8; 32],
+        deposits: Vec<JournalDepositV1>,
+        created_spl_interfaces: Vec<[u8; 32]>,
+    },
+    Spend {
+        mint: [u8; 32],
+        payments: Vec<JournalPaymentV1>,
+        created_token_accounts: Vec<[u8; 32]>,
+    },
+    Merge {
+        mint: [u8; 32],
+        amount: u64,
+    },
+}
+
+#[derive(SchemaRead, SchemaWrite)]
+enum JournalStatusV1 {
+    External { message: Vec<u8> },
+    Submitted { signature: [u8; 64] },
+    Confirmed { signature: [u8; 64], slot: u64 },
+}
+
 /// Wallet-owned mutable state guarded by a single mutex (never held across I/O).
 #[derive(Default)]
 pub(crate) struct WalletState {
@@ -226,30 +361,68 @@ pub(crate) struct WalletState {
 }
 
 pub(crate) struct PendingEntry {
+    pub operation: Option<Operation>,
     pub needs_indexing: bool,
     pub spends: Vec<[u8; 32]>,
+    pub last_valid_block_height: u64,
     pub state: PendingState,
 }
 
 pub(crate) enum PendingState {
     Preparing,
-    Prepared {
-        message: VersionedMessage,
-        last_valid_block_height: u64,
-    },
-    Submitting,
-    External {
-        message: VersionedMessage,
-        last_valid_block_height: u64,
-    },
-    Submitted {
-        signature: Signature,
-        last_valid_block_height: u64,
-    },
-    Confirmed {
-        signature: Signature,
-        slot: u64,
-    },
+    Prepared { message: VersionedMessage },
+    Submitting { signature: Signature },
+    External { message: VersionedMessage },
+    Submitted { signature: Signature },
+    Confirmed { signature: Signature, slot: u64 },
+}
+
+impl PendingEntry {
+    fn snapshot_status(&self) -> Option<PendingStatus> {
+        Some(match &self.state {
+            PendingState::Preparing => return None,
+            PendingState::Prepared { .. } => PendingStatus::Prepared,
+            PendingState::External { .. } => PendingStatus::External,
+            PendingState::Submitting { signature } | PendingState::Submitted { signature } => {
+                PendingStatus::Submitted {
+                    signature: *signature,
+                }
+            }
+            PendingState::Confirmed { signature, slot } => PendingStatus::Confirmed {
+                signature: *signature,
+                slot: *slot,
+            },
+        })
+    }
+
+    fn journal_status(&self) -> Option<JournalStatusV1> {
+        Some(match &self.state {
+            PendingState::Preparing | PendingState::Prepared { .. } => return None,
+            PendingState::External { message } => JournalStatusV1::External {
+                message: message.serialize(),
+            },
+            PendingState::Submitting { signature } | PendingState::Submitted { signature } => {
+                JournalStatusV1::Submitted {
+                    signature: *signature.as_array(),
+                }
+            }
+            PendingState::Confirmed { signature, slot } => JournalStatusV1::Confirmed {
+                signature: *signature.as_array(),
+                slot: *slot,
+            },
+        })
+    }
+
+    pub(crate) fn tracked_signature(&self) -> Option<Signature> {
+        match self.state {
+            PendingState::Submitting { signature }
+            | PendingState::Submitted { signature }
+            | PendingState::Confirmed { signature, .. } => Some(signature),
+            PendingState::Preparing
+            | PendingState::Prepared { .. }
+            | PendingState::External { .. } => None,
+        }
+    }
 }
 
 impl WalletState {
@@ -285,8 +458,10 @@ impl WalletState {
         self.pending.insert(
             id,
             PendingEntry {
+                operation: None,
                 needs_indexing: true,
                 spends,
+                last_valid_block_height: 0,
                 state: PendingState::Preparing,
             },
         );
@@ -301,9 +476,10 @@ impl WalletState {
     ) -> PreparedTransaction {
         let entry = self.pending.get_mut(&id).expect("preparing entry exists");
         entry.needs_indexing = operation.needs_indexing();
+        entry.last_valid_block_height = unsigned.last_valid_block_height;
+        entry.operation = Some(operation.clone());
         entry.state = PendingState::Prepared {
             message: unsigned.message.clone(),
-            last_valid_block_height: unsigned.last_valid_block_height,
         };
         PreparedTransaction::new(id, operation, unsigned)
     }
@@ -340,19 +516,14 @@ impl<R, I> Drop for PreparingGuard<'_, R, I> {
 /// remain held until reconciled.
 pub(crate) struct SubmittingGuard<'a, R, I> {
     wallet: &'a Wallet<R, I>,
-    pending: Option<(PendingId, Signature, u64)>,
+    pending: Option<(PendingId, Signature)>,
 }
 
 impl<'a, R, I> SubmittingGuard<'a, R, I> {
-    pub(crate) fn new(
-        wallet: &'a Wallet<R, I>,
-        id: PendingId,
-        signature: Signature,
-        last_valid_block_height: u64,
-    ) -> Self {
+    pub(crate) fn new(wallet: &'a Wallet<R, I>, id: PendingId, signature: Signature) -> Self {
         Self {
             wallet,
-            pending: Some((id, signature, last_valid_block_height)),
+            pending: Some((id, signature)),
         }
     }
 
@@ -363,13 +534,10 @@ impl<'a, R, I> SubmittingGuard<'a, R, I> {
 
 impl<R, I> Drop for SubmittingGuard<'_, R, I> {
     fn drop(&mut self) {
-        if let Some((id, signature, last_valid_block_height)) = self.pending.take() {
+        if let Some((id, signature)) = self.pending.take() {
             if let Some(entry) = self.wallet.state().pending.get_mut(&id) {
-                if matches!(entry.state, PendingState::Submitting) {
-                    entry.state = PendingState::Submitted {
-                        signature,
-                        last_valid_block_height,
-                    };
+                if matches!(entry.state, PendingState::Submitting { .. }) {
+                    entry.state = PendingState::Submitted { signature };
                 }
             }
         }
@@ -377,6 +545,140 @@ impl<R, I> Drop for SubmittingGuard<'_, R, I> {
 }
 
 impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
+    /// Snapshot every active pending transaction held by this wallet, ordered
+    /// by creation sequence.
+    pub fn pending_transactions(&self) -> Vec<PendingTransaction> {
+        let state = self.state();
+        let mut entries: Vec<(u64, PendingTransaction)> = state
+            .pending
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let status = entry.snapshot_status()?;
+                let operation = entry.operation.clone()?;
+                Some((
+                    id.seq,
+                    PendingTransaction {
+                        id,
+                        operation,
+                        reserved_nullifiers: entry.spends.clone(),
+                        last_valid_block_height: entry.last_valid_block_height,
+                        status,
+                    },
+                ))
+            })
+            .collect();
+        entries.sort_by_key(|(seq, _)| *seq);
+        entries.into_iter().map(|(_, tx)| tx).collect()
+    }
+
+    /// Export a versioned, owner-bound binary journal of active post-prepare
+    /// pending transactions (`External`, `Submitted`/`Submitting`, `Confirmed`)
+    /// for durable persistence across process restarts. Unsent `Prepared`
+    /// drafts are omitted because they cannot land on chain.
+    pub fn export_pending(&self) -> Vec<u8> {
+        let state = self.state();
+        let mut items: Vec<(u64, JournalEntryV1)> = state
+            .pending
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let status = entry.journal_status()?;
+                let operation = entry.operation.as_ref()?;
+                Some((
+                    id.seq,
+                    JournalEntryV1 {
+                        operation: JournalOperationV1::from(operation),
+                        reserved_nullifiers: entry.spends.clone(),
+                        last_valid_block_height: entry.last_valid_block_height,
+                        status,
+                    },
+                ))
+            })
+            .collect();
+        items.sort_by_key(|(seq, _)| *seq);
+        let journal = JournalV1 {
+            owner: self.owner.to_bytes(),
+            entries: items.into_iter().map(|(_, entry)| entry).collect(),
+        };
+        let payload = wincode::serialize(&journal).expect("journal serialization is infallible");
+        let mut out =
+            Vec::with_capacity(JOURNAL_MAGIC.len() + 1 + JOURNAL_DIGEST_LEN + payload.len());
+        out.extend_from_slice(&JOURNAL_MAGIC);
+        out.push(JOURNAL_VERSION);
+        out.extend_from_slice(&Sha256::digest(&payload));
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// Restore previously exported pending transactions from
+    /// [`Self::export_pending`] bytes into this wallet.
+    ///
+    /// Validates the journal header, version, owner binding, operation
+    /// invariants, message encodings, and non-overlapping reservations
+    /// atomically before inserting anything. Returns the newly assigned
+    /// session [`PendingId`]s in journal order.
+    pub fn restore_pending(&self, bytes: &[u8]) -> Result<Vec<PendingId>, WalletError> {
+        let header = JOURNAL_MAGIC.len() + 1;
+        if bytes.len() > MAX_JOURNAL_BYTES || bytes.len() < header + JOURNAL_DIGEST_LEN {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        if bytes[..JOURNAL_MAGIC.len()] != JOURNAL_MAGIC
+            || bytes[JOURNAL_MAGIC.len()] != JOURNAL_VERSION
+        {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        let (digest, mut rest) = bytes[header..].split_at(JOURNAL_DIGEST_LEN);
+        if digest != Sha256::digest(rest).as_slice() {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        let journal = <JournalV1 as SchemaRead<'_, DefaultConfig>>::get(&mut rest)
+            .map_err(|_| WalletError::InvalidPendingJournal)?;
+        if !rest.is_empty() || journal.owner != self.owner.to_bytes() {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        let mut validated = Vec::with_capacity(journal.entries.len());
+        let mut journal_nullifiers = HashSet::new();
+        let mut journal_signatures = HashSet::new();
+        for record in journal.entries {
+            let entry =
+                validate_journal_entry(record, &mut journal_nullifiers, &mut journal_signatures)?;
+            validated.push(entry);
+        }
+        if validated.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut state = self.state();
+        let existing_nullifiers = state.reserved_nullifiers();
+        if journal_nullifiers
+            .iter()
+            .any(|nf| existing_nullifiers.contains(nf))
+        {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        let existing_signatures: HashSet<Signature> = state
+            .pending
+            .values()
+            .filter_map(PendingEntry::tracked_signature)
+            .collect();
+        if journal_signatures
+            .iter()
+            .any(|sig| existing_signatures.contains(sig))
+        {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+        let mut ids = Vec::with_capacity(validated.len());
+        for entry in validated {
+            state.next_seq += 1;
+            let id = PendingId {
+                wallet: self.id,
+                seq: state.next_seq,
+            };
+            state.pending.insert(id, entry);
+            ids.push(id);
+        }
+        state.settled_epoch = state.settled_epoch.wrapping_add(1);
+        Ok(ids)
+    }
+
     /// Cancel an unsent prepared transaction and release its reserved inputs.
     pub fn cancel(&self, id: PendingId) -> Result<(), WalletError> {
         let mut state = self.state();
@@ -405,11 +707,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .pending
             .get_mut(&id)
             .ok_or(WalletError::UnknownPendingTransaction)?;
-        let PendingState::Prepared {
-            message,
-            last_valid_block_height,
-        } = &entry.state
-        else {
+        let PendingState::Prepared { message } = &entry.state else {
             return Err(WalletError::InvalidPendingState(
                 "transaction is no longer in Prepared state",
             ));
@@ -423,19 +721,227 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         .map_err(|err| WalletError::Client {
             message: format!("failed to serialize transaction: {err}"),
         })?;
-        let last_valid_block_height = *last_valid_block_height;
         entry.state = match fee_payer_sig {
-            Some(signature) => PendingState::Submitted {
-                signature,
-                last_valid_block_height,
-            },
+            Some(signature) => PendingState::Submitted { signature },
             None => PendingState::External {
                 message: message.clone(),
-                last_valid_block_height,
             },
         };
         Ok(bytes)
     }
+}
+
+impl From<&Operation> for JournalOperationV1 {
+    fn from(operation: &Operation) -> Self {
+        match operation {
+            Operation::Registration { enable_merging } => Self::Registration {
+                enable_merging: *enable_merging,
+            },
+            Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
+            Operation::Deposit {
+                depositor,
+                deposits,
+                created_spl_interfaces,
+            } => Self::Deposit {
+                depositor: depositor.to_bytes(),
+                deposits: deposits
+                    .iter()
+                    .map(|deposit| JournalDepositV1 {
+                        mint: deposit.mint.map(|mint| mint.to_bytes()),
+                        amount: deposit.amount,
+                    })
+                    .collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .iter()
+                    .map(Pubkey::to_bytes)
+                    .collect(),
+            },
+            Operation::Spend {
+                mint,
+                payments,
+                created_token_accounts,
+            } => Self::Spend {
+                mint: mint.to_bytes(),
+                payments: payments
+                    .iter()
+                    .map(|payment| match *payment {
+                        Payment::Private { recipient, amount } => JournalPaymentV1::Private {
+                            recipient: recipient.to_bytes(),
+                            amount,
+                        },
+                        Payment::Shielded { recipient, amount } => JournalPaymentV1::Shielded {
+                            recipient: recipient.to_bytes(),
+                            amount,
+                        },
+                        Payment::Public { recipient, amount } => JournalPaymentV1::Public {
+                            recipient: recipient.to_bytes(),
+                            amount,
+                        },
+                    })
+                    .collect(),
+                created_token_accounts: created_token_accounts
+                    .iter()
+                    .map(Pubkey::to_bytes)
+                    .collect(),
+            },
+            Operation::Merge { mint, amount } => Self::Merge {
+                mint: mint.to_bytes(),
+                amount: *amount,
+            },
+        }
+    }
+}
+
+impl TryFrom<JournalOperationV1> for Operation {
+    type Error = WalletError;
+
+    fn try_from(operation: JournalOperationV1) -> Result<Self, Self::Error> {
+        Ok(match operation {
+            JournalOperationV1::Registration { enable_merging } => {
+                Self::Registration { enable_merging }
+            }
+            JournalOperationV1::Merging { enabled } => Self::Merging { enabled },
+            JournalOperationV1::Deposit {
+                depositor,
+                deposits,
+                created_spl_interfaces,
+            } => Self::Deposit {
+                depositor: Pubkey::new_from_array(depositor),
+                deposits: deposits
+                    .into_iter()
+                    .map(|deposit| DepositAmount {
+                        mint: deposit.mint.map(Pubkey::new_from_array),
+                        amount: deposit.amount,
+                    })
+                    .collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .into_iter()
+                    .map(Pubkey::new_from_array)
+                    .collect(),
+            },
+            JournalOperationV1::Spend {
+                mint,
+                payments,
+                created_token_accounts,
+            } => Self::Spend {
+                mint: Pubkey::new_from_array(mint),
+                payments: payments
+                    .into_iter()
+                    .map(|payment| {
+                        Ok(match payment {
+                            JournalPaymentV1::Private { recipient, amount } => Payment::Private {
+                                recipient: Pubkey::new_from_array(recipient),
+                                amount,
+                            },
+                            JournalPaymentV1::Shielded { recipient, amount } => Payment::Shielded {
+                                recipient: ShieldedAddress::from_bytes(&recipient)
+                                    .map_err(|_| WalletError::InvalidPendingJournal)?,
+                                amount,
+                            },
+                            JournalPaymentV1::Public { recipient, amount } => Payment::Public {
+                                recipient: Pubkey::new_from_array(recipient),
+                                amount,
+                            },
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WalletError>>()?,
+                created_token_accounts: created_token_accounts
+                    .into_iter()
+                    .map(Pubkey::new_from_array)
+                    .collect(),
+            },
+            JournalOperationV1::Merge { mint, amount } => Self::Merge {
+                mint: Pubkey::new_from_array(mint),
+                amount,
+            },
+        })
+    }
+}
+
+fn validate_journal_entry(
+    record: JournalEntryV1,
+    journal_nullifiers: &mut HashSet<[u8; 32]>,
+    journal_signatures: &mut HashSet<Signature>,
+) -> Result<PendingEntry, WalletError> {
+    let operation = Operation::try_from(record.operation)?;
+    let needs_indexing = operation.needs_indexing();
+    match &operation {
+        Operation::Registration { .. } | Operation::Merging { .. } => {
+            if !record.reserved_nullifiers.is_empty() {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+        }
+        Operation::Deposit { deposits, .. } => {
+            let assets: HashSet<Option<Pubkey>> =
+                deposits.iter().map(|deposit| deposit.mint).collect();
+            if deposits.is_empty()
+                || deposits.iter().any(|deposit| deposit.amount == 0)
+                || assets.len() != deposits.len()
+                || !record.reserved_nullifiers.is_empty()
+            {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+        }
+        Operation::Spend { payments, .. } => {
+            if payments.is_empty()
+                || payments.iter().any(|payment| payment.amount() == 0)
+                || record.reserved_nullifiers.is_empty()
+            {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+        }
+        Operation::Merge { amount, .. } => {
+            if *amount == 0 || record.reserved_nullifiers.is_empty() {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+        }
+    }
+    for &nullifier in &record.reserved_nullifiers {
+        if !journal_nullifiers.insert(nullifier) {
+            return Err(WalletError::InvalidPendingJournal);
+        }
+    }
+    let state = match record.status {
+        JournalStatusV1::External { message } => PendingState::External {
+            message: decode_v1_message(&message)?,
+        },
+        JournalStatusV1::Submitted { signature } => {
+            let signature = Signature::from(signature);
+            if signature == Signature::default() || !journal_signatures.insert(signature) {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+            PendingState::Submitted { signature }
+        }
+        JournalStatusV1::Confirmed { signature, slot } => {
+            let signature = Signature::from(signature);
+            if !needs_indexing
+                || signature == Signature::default()
+                || !journal_signatures.insert(signature)
+            {
+                return Err(WalletError::InvalidPendingJournal);
+            }
+            PendingState::Confirmed { signature, slot }
+        }
+    };
+    Ok(PendingEntry {
+        operation: Some(operation),
+        needs_indexing,
+        spends: record.reserved_nullifiers,
+        last_valid_block_height: record.last_valid_block_height,
+        state,
+    })
+}
+
+fn decode_v1_message(bytes: &[u8]) -> Result<VersionedMessage, WalletError> {
+    let message: VersionedMessage =
+        wincode::deserialize(bytes).map_err(|_| WalletError::InvalidPendingJournal)?;
+    if !matches!(message, VersionedMessage::V1(_))
+        || signer_keys(&message).is_empty()
+        || check_v1_size(&message).is_err()
+    {
+        return Err(WalletError::InvalidPendingJournal);
+    }
+    Ok(message)
 }
 
 pub(crate) fn signer_keys(message: &VersionedMessage) -> &[Pubkey] {

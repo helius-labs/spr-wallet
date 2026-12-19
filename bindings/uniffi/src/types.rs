@@ -308,6 +308,27 @@ pub enum TransactionOutcome {
     Unknown { signature: String, reason: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PendingStatus {
+    Prepared,
+    External,
+    Submitted { signature: String },
+    Confirmed { signature: String, slot: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PendingTransaction {
+    pub id: String,
+    pub operation: Operation,
+    pub reserved_nullifiers: Vec<Vec<u8>>,
+    pub last_valid_block_height: u64,
+    pub status: PendingStatus,
+}
+
+pub(crate) fn parse_pending_id(value: &str) -> Result<spr_wallet::PendingId, WalletError> {
+    spr_wallet::PendingId::from_str(value).map_err(WalletError::from)
+}
+
 pub(crate) fn mint_name(mint: &Pubkey) -> Option<String> {
     (*mint != SOL_MINT).then(|| mint.to_string())
 }
@@ -543,6 +564,38 @@ impl From<spr_wallet::TransactionOutcome> for TransactionOutcome {
                 signature: signature.to_string(),
                 reason,
             },
+        }
+    }
+}
+
+impl From<spr_wallet::PendingStatus> for PendingStatus {
+    fn from(status: spr_wallet::PendingStatus) -> Self {
+        match status {
+            spr_wallet::PendingStatus::Prepared => Self::Prepared,
+            spr_wallet::PendingStatus::External => Self::External,
+            spr_wallet::PendingStatus::Submitted { signature } => Self::Submitted {
+                signature: signature.to_string(),
+            },
+            spr_wallet::PendingStatus::Confirmed { signature, slot } => Self::Confirmed {
+                signature: signature.to_string(),
+                slot,
+            },
+        }
+    }
+}
+
+impl From<spr_wallet::PendingTransaction> for PendingTransaction {
+    fn from(tx: spr_wallet::PendingTransaction) -> Self {
+        Self {
+            id: tx.id.to_string(),
+            operation: Operation::from(&tx.operation),
+            reserved_nullifiers: tx
+                .reserved_nullifiers
+                .into_iter()
+                .map(|nf| nf.to_vec())
+                .collect(),
+            last_valid_block_height: tx.last_valid_block_height,
+            status: tx.status.into(),
         }
     }
 }

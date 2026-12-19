@@ -79,6 +79,9 @@ class FakePending implements PreparedTransaction {
   final BigInt priorityFeeLamports;
 
   @override
+  String get pendingId => '1:1';
+
+  @override
   BigInt get lastValidBlockHeight => BigInt.from(height);
 
   @override
@@ -280,6 +283,31 @@ class FakeWallet implements Wallet {
   Future<void> cancel({required PreparedTransaction pending}) async {
     cancelled.add(pending);
   }
+
+  @override
+  Future<List<PendingTransaction>> pendingTransactions() async => const [];
+
+  @override
+  Future<Uint8List> exportPending() async => Uint8List(0);
+
+  @override
+  Future<List<String>> restorePending({required List<int> journal}) async =>
+      const [];
+
+  @override
+  Future<TransactionOutcome> reconcilePendingId({
+    required String pendingId,
+  }) async => nextOutcome;
+
+  @override
+  Future<TransactionOutcome> reconcileExternalId({
+    required String pendingId,
+    required String signature,
+  }) async => nextOutcome;
+
+  @override
+  Future<TransactionOutcome?> abandon({required String pendingId}) async =>
+      null;
 
   @override
   void dispose() {

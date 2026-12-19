@@ -13,8 +13,8 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_transaction::Mint;
 use spr_uniffi::{
-    ActivityEntry, ActivityKind, Operation, RegistrationStatus, ScanResult, SprTransport,
-    SprWallet, TokenBalance, TransactionOutcome, TransactionSignature, WalletError,
+    ActivityEntry, ActivityKind, Operation, PendingStatus, RegistrationStatus, ScanResult,
+    SprTransport, SprWallet, TokenBalance, TransactionOutcome, TransactionSignature, WalletError,
 };
 use spr_user_registry_interface::user_registry_program_id;
 use support::{
@@ -670,4 +670,65 @@ fn open_with_keys_rejects_mismatched_owner() {
         .err(),
         Some(WalletError::InvalidWalletKeys)
     );
+}
+
+#[test]
+fn pending_journal_restores_across_restart_and_abandons_expired_external() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let other = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+
+    // Prepare a sponsored registration and export partially signed (External).
+    let reg =
+        block_on(wallet.prepare_registration(false, Some(sponsor.pubkey().to_string()), None))
+            .unwrap()
+            .unwrap();
+    let owner_sig = signer.sign_message(&reg.message());
+    block_on(wallet.signed_transaction(
+        Arc::clone(&reg),
+        vec![TransactionSignature {
+            signer: signer.pubkey().to_string(),
+            signature: owner_sig.as_ref().to_vec(),
+        }],
+    ))
+    .unwrap();
+
+    let listed = block_on(wallet.pending_transactions()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, reg.pending_id());
+    assert_eq!(listed[0].status, PendingStatus::External);
+
+    let journal = block_on(wallet.export_pending()).unwrap();
+    assert!(!journal.is_empty());
+
+    // Another owner refuses the journal.
+    let other_wallet = open(&other, Arc::clone(&transport)).unwrap();
+    assert_eq!(
+        block_on(other_wallet.restore_pending(journal.clone())),
+        Err(WalletError::InvalidPendingJournal)
+    );
+
+    // Reopen fresh wallet (simulating restart) and restore.
+    let reopened = open(&signer, Arc::clone(&transport)).unwrap();
+    let ids = block_on(reopened.restore_pending(journal)).unwrap();
+    assert_eq!(ids.len(), 1);
+
+    // Abandon refused before expiry.
+    *transport.block_height.lock().unwrap() = LAST_VALID_BLOCK_HEIGHT;
+    assert_eq!(
+        block_on(reopened.abandon(ids[0].clone())),
+        Err(WalletError::PendingNotExpired {
+            current_height: LAST_VALID_BLOCK_HEIGHT,
+            last_valid_block_height: LAST_VALID_BLOCK_HEIGHT,
+        })
+    );
+
+    // Once block height passes expiry, abandon releases the entry.
+    *transport.block_height.lock().unwrap() = LAST_VALID_BLOCK_HEIGHT + 1;
+    assert_eq!(block_on(reopened.abandon(ids[0].clone())), Ok(None));
+    assert!(block_on(reopened.pending_transactions())
+        .unwrap()
+        .is_empty());
 }

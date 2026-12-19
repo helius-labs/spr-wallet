@@ -110,6 +110,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProverWire dco_decode_box_autoadd_prover_wire(dynamic raw);
 
   @protected
+  TransactionOutcome dco_decode_box_autoadd_transaction_outcome(dynamic raw);
+
+  @protected
   TransportFailure dco_decode_box_autoadd_transport_failure(dynamic raw);
 
   @protected
@@ -147,6 +150,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Payment> dco_decode_list_payment(dynamic raw);
+
+  @protected
+  List<PendingTransaction> dco_decode_list_pending_transaction(dynamic raw);
 
   @protected
   Uint64List dco_decode_list_prim_u_64_strict(dynamic raw);
@@ -191,6 +197,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProverWire? dco_decode_opt_box_autoadd_prover_wire(dynamic raw);
 
   @protected
+  TransactionOutcome? dco_decode_opt_box_autoadd_transaction_outcome(
+    dynamic raw,
+  );
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
@@ -201,6 +212,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Payment dco_decode_payment(dynamic raw);
+
+  @protected
+  PendingStatus dco_decode_pending_status(dynamic raw);
+
+  @protected
+  PendingTransaction dco_decode_pending_transaction(dynamic raw);
 
   @protected
   ProverTeeNetwork dco_decode_prover_tee_network(dynamic raw);
@@ -345,6 +362,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProverWire sse_decode_box_autoadd_prover_wire(SseDeserializer deserializer);
 
   @protected
+  TransactionOutcome sse_decode_box_autoadd_transaction_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TransportFailure sse_decode_box_autoadd_transport_failure(
     SseDeserializer deserializer,
   );
@@ -392,6 +414,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Payment> sse_decode_list_payment(SseDeserializer deserializer);
+
+  @protected
+  List<PendingTransaction> sse_decode_list_pending_transaction(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint64List sse_decode_list_prim_u_64_strict(SseDeserializer deserializer);
@@ -448,6 +475,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TransactionOutcome? sse_decode_opt_box_autoadd_transaction_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
@@ -458,6 +490,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Payment sse_decode_payment(SseDeserializer deserializer);
+
+  @protected
+  PendingStatus sse_decode_pending_status(SseDeserializer deserializer);
+
+  @protected
+  PendingTransaction sse_decode_pending_transaction(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ProverTeeNetwork sse_decode_prover_tee_network(SseDeserializer deserializer);
@@ -632,6 +672,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_transaction_outcome(
+    TransactionOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_transport_failure(
     TransportFailure self,
     SseSerializer serializer,
@@ -687,6 +733,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_payment(List<Payment> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_pending_transaction(
+    List<PendingTransaction> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_64_strict(
@@ -759,6 +811,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_transaction_outcome(
+    TransactionOutcome? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
@@ -769,6 +827,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_payment(Payment self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pending_status(PendingStatus self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pending_transaction(
+    PendingTransaction self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_prover_tee_network(

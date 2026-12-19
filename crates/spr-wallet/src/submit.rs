@@ -1,10 +1,13 @@
-use std::{thread::sleep, time::Duration};
+use std::{collections::HashSet, thread::sleep, time::Duration};
 
 use solana_commitment_config::CommitmentConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::TransactionStatus;
-use spr_client::{BlockingIndexer, BlockingRpc, ClientError, IndexerPollConfig, Rpc};
+use spr_client::{
+    BlockingIndexer, BlockingRpc, ClientError, HistoryFilters, IndexerPollConfig, IndexerRpcConfig,
+    Rpc,
+};
 
 use crate::{
     error::{client_message, settles_the_send, WalletError},
@@ -45,27 +48,23 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 .pending
                 .get_mut(&id)
                 .ok_or(WalletError::UnknownPendingTransaction)?;
-            let PendingState::Prepared {
-                message,
-                last_valid_block_height,
-            } = &entry.state
-            else {
+            let PendingState::Prepared { message } = &entry.state else {
                 return Err(WalletError::InvalidPendingState(
                     "transaction has already been submitted or exported",
                 ));
             };
             let checked = verify_all_signatures(message, signatures)?;
             let signature = checked[0];
-            let height = *last_valid_block_height;
+            let height = entry.last_valid_block_height;
             let transaction = VersionedTransaction {
                 signatures: checked,
                 message: message.clone(),
             };
             let needs_indexing = entry.needs_indexing;
-            entry.state = PendingState::Submitting;
+            entry.state = PendingState::Submitting { signature };
             (transaction, signature, height, needs_indexing)
         };
-        let guard = SubmittingGuard::new(self, id, signature, last_valid_block_height);
+        let guard = SubmittingGuard::new(self, id, signature);
 
         match self.client.process_transaction(transaction) {
             Err(failure) if settles_the_send(&failure) => {
@@ -105,12 +104,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                     .get(&id)
                     .ok_or(WalletError::UnknownPendingTransaction)?;
                 let step = match entry.state {
-                    PendingState::Submitted {
+                    PendingState::Submitted { signature } => ReconcileStep::PollRpc {
                         signature,
-                        last_valid_block_height,
-                    } => ReconcileStep::PollRpc {
-                        signature,
-                        last_valid_block_height: Some(last_valid_block_height),
+                        last_valid_block_height: Some(entry.last_valid_block_height),
                     },
                     PendingState::Confirmed { signature, slot } => {
                         ReconcileStep::PollIndexer { signature, slot }
@@ -129,15 +125,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                     .pending
                     .get_mut(&id)
                     .ok_or(WalletError::UnknownPendingTransaction)?;
+                let height = entry.last_valid_block_height;
                 let step = match &entry.state {
-                    PendingState::Prepared {
-                        message,
-                        last_valid_block_height,
-                    }
-                    | PendingState::External {
-                        message,
-                        last_valid_block_height,
-                    } => {
+                    PendingState::Prepared { message } | PendingState::External { message } => {
                         if !verify_ed25519(
                             &signer_keys(message)[0],
                             &message.serialize(),
@@ -145,11 +135,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                         ) {
                             return Err(WalletError::SignatureInvalid);
                         }
-                        let height = *last_valid_block_height;
-                        entry.state = PendingState::Submitted {
-                            signature,
-                            last_valid_block_height: height,
-                        };
+                        entry.state = PendingState::Submitted { signature };
                         ReconcileStep::PollRpc {
                             signature,
                             last_valid_block_height: Some(height),
@@ -157,10 +143,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                     }
                     PendingState::Submitted {
                         signature: existing,
-                        last_valid_block_height,
                     } if *existing == signature => ReconcileStep::PollRpc {
                         signature,
-                        last_valid_block_height: Some(*last_valid_block_height),
+                        last_valid_block_height: Some(height),
                     },
                     PendingState::Confirmed {
                         signature: existing,
@@ -172,7 +157,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                     PendingState::Submitted { .. } | PendingState::Confirmed { .. } => {
                         return Err(WalletError::SignatureInvalid);
                     }
-                    PendingState::Preparing | PendingState::Submitting => {
+                    PendingState::Preparing | PendingState::Submitting { .. } => {
                         return Err(WalletError::InvalidPendingState(
                             "transaction cannot be reconciled externally in its current state",
                         ));
@@ -192,13 +177,12 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                     .find_map(|(&id, entry)| match entry.state {
                         PendingState::Submitted {
                             signature: existing,
-                            last_valid_block_height: entry_height,
                         } if existing == signature => Some((
                             Some(id),
                             ReconcileStep::PollRpc {
                                 signature,
                                 last_valid_block_height: last_valid_block_height
-                                    .or(Some(entry_height)),
+                                    .or(Some(entry.last_valid_block_height)),
                             },
                             needs_indexing || entry.needs_indexing,
                         )),
@@ -231,6 +215,222 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 self.finish_confirmed(id, signature, slot, needs_indexing)
             }
         }
+    }
+
+    /// Explicitly recover an expired `External` (abandoned sponsor) or
+    /// `Submitted` (`Unknown`) pending transaction.
+    ///
+    /// - Returns `Ok(None)` when the transaction failed on chain or expired
+    ///   without landing or spending reserved inputs (reservations released).
+    /// - Returns `Ok(Some(outcome))` when the transaction (or its reserved
+    ///   nullifiers) landed on chain (settled if `outcome.is_final()`, still
+    ///   held if `PendingIndexing`).
+    /// - Returns `Err(_)` without releasing reservations if not yet expired,
+    ///   in an invalid state, at `processed` commitment, or if RPC/indexer
+    ///   checks fail.
+    pub fn abandon(&self, id: PendingId) -> Result<Option<TransactionOutcome>, WalletError> {
+        enum Snapshot {
+            External {
+                last_valid_block_height: u64,
+                spends: Vec<[u8; 32]>,
+            },
+            Submitted {
+                signature: Signature,
+                last_valid_block_height: u64,
+                needs_indexing: bool,
+                spends: Vec<[u8; 32]>,
+            },
+        }
+
+        let snapshot = {
+            let state = self.state();
+            let entry = state
+                .pending
+                .get(&id)
+                .ok_or(WalletError::UnknownPendingTransaction)?;
+            match entry.state {
+                PendingState::External { .. } => Snapshot::External {
+                    last_valid_block_height: entry.last_valid_block_height,
+                    spends: entry.spends.clone(),
+                },
+                PendingState::Submitted { signature } => Snapshot::Submitted {
+                    signature,
+                    last_valid_block_height: entry.last_valid_block_height,
+                    needs_indexing: entry.needs_indexing,
+                    spends: entry.spends.clone(),
+                },
+                PendingState::Prepared { .. } => {
+                    return Err(WalletError::InvalidPendingState(
+                        "use cancel for an unsent prepared transaction",
+                    ));
+                }
+                PendingState::Confirmed { .. } => {
+                    return Err(WalletError::InvalidPendingState(
+                        "a confirmed transaction cannot be abandoned; reconcile until indexed",
+                    ));
+                }
+                PendingState::Preparing | PendingState::Submitting { .. } => {
+                    return Err(WalletError::InvalidPendingState(
+                        "transaction cannot be abandoned while in flight",
+                    ));
+                }
+            }
+        };
+
+        match snapshot {
+            Snapshot::External {
+                last_valid_block_height,
+                spends,
+            } => {
+                let current_block_height = self.client.get_block_height()?;
+                if current_block_height <= last_valid_block_height {
+                    return Err(WalletError::PendingNotExpired {
+                        current_height: current_block_height,
+                        last_valid_block_height,
+                    });
+                }
+                if !spends.is_empty() {
+                    let caught_up = self.caught_up()?;
+                    if let Some((signature, slot)) =
+                        self.find_spent_nullifier_on_indexer(&spends, caught_up)?
+                    {
+                        self.state().settle(id);
+                        return Ok(Some(TransactionOutcome::Indexed { signature, slot }));
+                    }
+                }
+                let mut state = self.state();
+                match state.pending.get(&id).map(|entry| &entry.state) {
+                    Some(PendingState::External { .. }) => {
+                        state.settle(id);
+                        Ok(None)
+                    }
+                    None => Err(WalletError::UnknownPendingTransaction),
+                    Some(_) => Err(WalletError::InvalidPendingState(
+                        "transaction state changed concurrently while abandoning",
+                    )),
+                }
+            }
+            Snapshot::Submitted {
+                signature,
+                last_valid_block_height,
+                needs_indexing,
+                spends,
+            } => {
+                if let Some(outcome) = self.abandon_check_rpc(id, signature, needs_indexing)? {
+                    return Ok(outcome);
+                }
+                let current_block_height = self.client.get_block_height()?;
+                if current_block_height <= last_valid_block_height {
+                    return Err(WalletError::PendingNotExpired {
+                        current_height: current_block_height,
+                        last_valid_block_height,
+                    });
+                }
+                // Re-check RPC history after observing expiry to close the race
+                // where the transaction landed in its final valid block.
+                if let Some(outcome) = self.abandon_check_rpc(id, signature, needs_indexing)? {
+                    return Ok(outcome);
+                }
+                if !spends.is_empty() {
+                    let caught_up = self.caught_up()?;
+                    if let Some((spent_sig, slot)) =
+                        self.find_spent_nullifier_on_indexer(&spends, caught_up)?
+                    {
+                        self.state().settle(id);
+                        return Ok(Some(TransactionOutcome::Indexed {
+                            signature: spent_sig,
+                            slot,
+                        }));
+                    }
+                }
+                let mut state = self.state();
+                match state.pending.get(&id).map(|entry| &entry.state) {
+                    Some(PendingState::Submitted { signature: current })
+                        if *current == signature =>
+                    {
+                        state.settle(id);
+                        Ok(None)
+                    }
+                    None => Err(WalletError::UnknownPendingTransaction),
+                    Some(_) => Err(WalletError::InvalidPendingState(
+                        "transaction state changed concurrently while abandoning",
+                    )),
+                }
+            }
+        }
+    }
+
+    /// `Ok(None)` = not found in RPC history; `Ok(Some(None))` = confirmed
+    /// failed on chain (settled); `Ok(Some(Some(outcome)))` = landed on chain.
+    fn abandon_check_rpc(
+        &self,
+        id: PendingId,
+        signature: Signature,
+        needs_indexing: bool,
+    ) -> Result<Option<Option<TransactionOutcome>>, WalletError> {
+        let status = self
+            .client
+            .get_signature_statuses_with_history(vec![signature])?
+            .into_iter()
+            .next()
+            .flatten();
+        match status {
+            Some(status) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
+                match confirmed_slot(status) {
+                    Ok(slot) => {
+                        let outcome =
+                            self.finish_confirmed(Some(id), signature, slot, needs_indexing)?;
+                        Ok(Some(Some(outcome)))
+                    }
+                    Err(_) => {
+                        self.state().settle(id);
+                        Ok(Some(None))
+                    }
+                }
+            }
+            Some(_) => Err(WalletError::InvalidPendingState(
+                "transaction landed at processed commitment; wait for confirmation before abandoning",
+            )),
+            None => Ok(None),
+        }
+    }
+
+    fn find_spent_nullifier_on_indexer(
+        &self,
+        spends: &[[u8; 32]],
+        config: IndexerRpcConfig,
+    ) -> Result<Option<(Signature, u64)>, WalletError> {
+        if spends.is_empty() {
+            return Ok(None);
+        }
+        let spend_set: HashSet<[u8; 32]> = spends.iter().copied().collect();
+        for chunk in spends.chunks(1_000) {
+            let mut token = None;
+            loop {
+                let page = self.client.get_shielded_transactions_by_nullifiers(
+                    chunk.to_vec(),
+                    token,
+                    Some(1_000),
+                    HistoryFilters::default(),
+                    Some(config),
+                )?;
+                let next = page
+                    .continuation(token)
+                    .map_err(|_| ClientError::IndexerCursorNotAdvanced)?;
+                for item in page.data {
+                    for event in item.events {
+                        if event.nullifiers.iter().any(|nf| spend_set.contains(nf)) {
+                            return Ok(Some((event.tx_signature, event.slot)));
+                        }
+                    }
+                }
+                match next {
+                    Some(next) => token = Some(next),
+                    None => break,
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reconcile_submitted(

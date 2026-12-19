@@ -32,7 +32,9 @@ fn merges_utxos() {
     assert!(wallet.prepare_merging(true, None, None).unwrap().is_none());
 
     for _ in 0..2 {
-        let pending = wallet.prepare_deposit(None, SPLIT, None).unwrap();
+        let pending = wallet
+            .prepare_deposit(deposit_of(None, SPLIT), None, None, None)
+            .unwrap();
         submit(&wallet, &[&owner], pending);
     }
     let before = private_sol(&wallet);

@@ -185,9 +185,19 @@ check(
     "the signed transaction holds a slot for its signer"
 )
 
-let deposit = try await wallet.prepareDeposit(mint: nil, amount: 1_000, priorityFeeLamports: nil)
+let deposit = try await wallet.prepareDeposit(
+    deposits: [DepositAmount(mint: nil, amount: 1_000)],
+    depositor: nil,
+    feePayer: nil,
+    priorityFeeLamports: nil
+)
 check(
-    deposit.operation() == .deposit(mint: nil, amount: 1_000, createsSplInterface: false),
+    deposit.operation()
+        == .deposit(
+            depositor: account,
+            deposits: [DepositAmount(mint: nil, amount: 1_000)],
+            createdSplInterfaces: []
+        ),
     "a prepared transaction says what it does"
 )
 try await wallet.cancel(pending: deposit)
@@ -196,6 +206,42 @@ do {
     check(false, "cancelling twice is refused")
 } catch WalletError.UnknownPendingTransaction {
     check(true, "cancelling twice is refused, as WalletError")
+}
+
+// Another account's public funds with a sponsor paying: those two sign, and
+// the wallet's own account is not asked.
+let depositor = "SysvarRent111111111111111111111111111111111"
+let sponsor = "SysvarC1ock11111111111111111111111111111111"
+let funded = try await wallet.prepareDeposit(
+    deposits: [DepositAmount(mint: nil, amount: 500)],
+    depositor: depositor,
+    feePayer: sponsor,
+    priorityFeeLamports: nil
+)
+check(
+    funded.feePayer() == sponsor && funded.signers() == [sponsor, depositor],
+    "a deposit from another account is signed by it and by the fee payer"
+)
+try await wallet.cancel(pending: funded)
+let depositInstructions = try await wallet.depositInstructions(
+    deposits: [DepositAmount(mint: nil, amount: 500)],
+    depositor: depositor
+)
+check(
+    depositInstructions.instructions.count == 1
+        && depositInstructions.instructions[0].accounts.filter { $0.isSigner }.map { $0.pubkey } == [depositor],
+    "a deposit's instructions come with no message, for the depositor to sign"
+)
+do {
+    _ = try await wallet.prepareDeposit(
+        deposits: [DepositAmount(mint: nil, amount: 1), DepositAmount(mint: nil, amount: 2)],
+        depositor: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
+    check(false, "an asset named twice is refused")
+} catch WalletError.DuplicateDepositAsset(let mint) {
+    check(mint == nil, "an asset named twice is refused, as WalletError")
 }
 
 let stranger = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)

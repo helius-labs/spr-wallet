@@ -65,6 +65,10 @@ impl From<spr_wallet::WalletError> for WalletError {
             },
             Core::AmountZero => Self::AmountZero,
             Core::NoPayments => Self::NoPayments,
+            // Not reachable through this binding, which deposits one asset.
+            failure @ Core::DuplicateDepositAsset { .. } => Self::Client {
+                reason: failure.to_string(),
+            },
             Core::NothingToMerge { mint } => Self::NothingToMerge {
                 mint: mint_name(&mint),
             },

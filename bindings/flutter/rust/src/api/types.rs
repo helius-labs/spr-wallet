@@ -312,14 +312,19 @@ impl From<&spr_wallet::Operation> for Operation {
                 enable_merging: *enable_merging,
             },
             spr_wallet::Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
+            // This binding deposits one asset of the wallet's own, so the
+            // first entry is the whole deposit.
             spr_wallet::Operation::Deposit {
-                mint,
-                amount,
-                creates_spl_interface,
+                deposits,
+                created_spl_interfaces,
+                ..
             } => Self::Deposit {
-                mint: mint_name(mint),
-                amount: *amount,
-                creates_spl_interface: *creates_spl_interface,
+                mint: deposits
+                    .first()
+                    .and_then(|deposit| deposit.mint.as_ref())
+                    .and_then(mint_name),
+                amount: deposits.first().map_or(0, |deposit| deposit.amount),
+                creates_spl_interface: !created_spl_interfaces.is_empty(),
             },
             spr_wallet::Operation::Spend {
                 mint,

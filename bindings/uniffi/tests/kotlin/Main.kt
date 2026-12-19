@@ -3,6 +3,7 @@
 // Kotlin answers the wallet, calls are suspended, and failures are caught as
 // `WalletException`. No network: the transport answers every request itself.
 
+import dev.helius.spr.DepositAmount
 import dev.helius.spr.Operation
 import dev.helius.spr.Payment
 import dev.helius.spr.RegistrationStatus
@@ -183,9 +184,14 @@ fun main() = runBlocking {
         "the signed transaction holds a slot for its signer",
     )
 
-    val deposit = wallet.prepareDeposit(null, 1_000uL, null)
+    val deposit = wallet.prepareDeposit(listOf(DepositAmount(null, 1_000uL)), null, null, null)
     check(
-        deposit.operation() == Operation.Deposit(mint = null, amount = 1_000uL, createsSplInterface = false),
+        deposit.operation() ==
+            Operation.Deposit(
+                depositor = account,
+                deposits = listOf(DepositAmount(null, 1_000uL)),
+                createdSplInterfaces = emptyList(),
+            ),
         "a prepared transaction says what it does",
     )
     wallet.cancel(deposit)
@@ -194,6 +200,30 @@ fun main() = runBlocking {
         check(false, "cancelling twice is refused")
     } catch (failure: WalletException.UnknownPendingTransaction) {
         check(true, "cancelling twice is refused, as WalletException")
+    }
+
+    // Another account's public funds with a sponsor paying: those two sign,
+    // and the wallet's own account is not asked.
+    val depositor = "SysvarRent111111111111111111111111111111111"
+    val sponsor = "SysvarC1ock11111111111111111111111111111111"
+    val funded = wallet.prepareDeposit(listOf(DepositAmount(null, 500uL)), depositor, sponsor, null)
+    check(
+        funded.feePayer() == sponsor && funded.signers() == listOf(sponsor, depositor),
+        "a deposit from another account is signed by it and by the fee payer",
+    )
+    wallet.cancel(funded)
+    val depositInstructions = wallet.depositInstructions(listOf(DepositAmount(null, 500uL)), depositor)
+    check(
+        depositInstructions.instructions.size == 1 &&
+            depositInstructions.instructions[0].accounts.filter { it.isSigner }.map { it.pubkey } ==
+            listOf(depositor),
+        "a deposit's instructions come with no message, for the depositor to sign",
+    )
+    try {
+        wallet.prepareDeposit(listOf(DepositAmount(null, 1uL), DepositAmount(null, 2uL)), null, null, null)
+        check(false, "an asset named twice is refused")
+    } catch (failure: WalletException.DuplicateDepositAsset) {
+        check(failure.mint == null, "an asset named twice is refused, as WalletException")
     }
 
     val strangerKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()

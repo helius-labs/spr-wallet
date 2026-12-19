@@ -144,14 +144,14 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     let recipient_before = private_balance(&recipient_wallet, mint);
 
     let pending = sender_wallet
-        .prepare_deposit(Some(mint), TOKEN_DEPOSIT, None)
+        .prepare_deposit(deposit_of(Some(mint), TOKEN_DEPOSIT), None, None, None)
         .unwrap();
     assert_eq!(
         pending.operation(),
         &Operation::Deposit {
-            mint,
-            amount: TOKEN_DEPOSIT,
-            creates_spl_interface: new_mint,
+            depositor: sender.pubkey(),
+            deposits: deposit_of(Some(mint), TOKEN_DEPOSIT),
+            created_spl_interfaces: if new_mint { vec![mint] } else { Vec::new() },
         }
     );
     let deposit = submit(&sender_wallet, &[&sender], pending);

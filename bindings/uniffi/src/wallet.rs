@@ -12,9 +12,9 @@ use crate::{
     error::WalletError,
     transport::{self, SprTransport},
     types::{
-        parse_opt_pubkey, parse_pubkey, parse_signature_bytes, parse_signature_str, Operation,
-        Payment, RegistrationStatus, ScanResult, TransactionOutcome, TransactionSignature,
-        WalletConfig, WalletKeys,
+        parse_opt_pubkey, parse_pubkey, parse_signature_bytes, parse_signature_str, DepositAmount,
+        DepositInstructions, Operation, Payment, RegistrationStatus, ScanResult,
+        TransactionOutcome, TransactionSignature, WalletConfig, WalletKeys,
     },
     worker,
 };
@@ -175,6 +175,15 @@ impl SprWallet {
     }
 }
 
+fn parse_deposits(
+    deposits: Vec<DepositAmount>,
+) -> Result<Vec<spr_wallet::DepositAmount>, WalletError> {
+    deposits
+        .into_iter()
+        .map(spr_wallet::DepositAmount::try_from)
+        .collect()
+}
+
 fn apply_config(
     wallet: Wallet<SolanaRpc>,
     config: &WalletConfig,
@@ -302,15 +311,40 @@ impl SprWallet {
         .await
     }
 
+    /// A deposit of `depositor`'s public funds into this wallet's private
+    /// balance, one output per entry of `deposits`: up to five different
+    /// assets, each named once. `depositor` is the wallet's account when
+    /// `None`, and `fee_payer` the depositor. Those two sign.
     pub async fn prepare_deposit(
         &self,
-        mint: Option<String>,
-        amount: u64,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<String>,
+        fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         self.prepare(move |wallet| {
-            let mint = parse_opt_pubkey(mint)?;
-            Ok(wallet.prepare_deposit(mint, amount, priority_fee_lamports)?)
+            let deposits = parse_deposits(deposits)?;
+            let depositor = parse_opt_pubkey(depositor)?;
+            let fee_payer = parse_opt_pubkey(fee_payer)?;
+            Ok(wallet.prepare_deposit(deposits, depositor, fee_payer, priority_fee_lamports)?)
+        })
+        .await
+    }
+
+    /// The instructions `prepare_deposit` compiles, and no message: for a
+    /// depositor that cannot sign a transaction of its own, such as a
+    /// multisig vault, whose application wraps them. Nothing is kept of
+    /// them; follow the transaction that carries them with
+    /// `reconcile_signature`.
+    pub async fn deposit_instructions(
+        &self,
+        deposits: Vec<DepositAmount>,
+        depositor: Option<String>,
+    ) -> Result<DepositInstructions, WalletError> {
+        self.call(move |wallet| {
+            let deposits = parse_deposits(deposits)?;
+            let depositor = parse_opt_pubkey(depositor)?;
+            Ok(wallet.deposit_instructions(deposits, depositor)?.into())
         })
         .await
     }

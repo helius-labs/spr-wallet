@@ -31,6 +31,11 @@ fn open(signer: &Keypair, transport: Arc<Transport>) -> Result<Arc<SprWallet>, W
     ))
 }
 
+/// A deposit of SOL alone.
+fn sol(amount: u64) -> Vec<spr_uniffi::DepositAmount> {
+    vec![spr_uniffi::DepositAmount { mint: None, amount }]
+}
+
 fn scan(wallet: &SprWallet) -> Result<ScanResult, WalletError> {
     block_on(wallet.scan())
 }
@@ -445,19 +450,74 @@ fn deposit_can_be_cancelled_or_signed_externally_and_reconciled() {
     let transport = Transport::empty();
     let wallet = open(&signer, Arc::clone(&transport)).unwrap();
 
-    let deposit = block_on(wallet.prepare_deposit(None, 1_000, None)).unwrap();
+    let deposit = block_on(wallet.prepare_deposit(sol(1_000), None, None, None)).unwrap();
     assert_eq!(
         deposit.operation(),
         Operation::Deposit {
-            mint: None,
-            amount: 1_000,
-            creates_spl_interface: false
+            depositor: account.clone(),
+            deposits: sol(1_000),
+            created_spl_interfaces: Vec::new(),
         }
     );
+    assert_eq!(deposit.signers(), std::slice::from_ref(&account));
     assert_eq!(block_on(wallet.cancel(Arc::clone(&deposit))), Ok(()));
     assert_eq!(
         block_on(wallet.cancel(deposit)),
         Err(WalletError::UnknownPendingTransaction)
+    );
+
+    // Another account's funds with a sponsor paying: those two sign, and the
+    // wallet's own account is not asked.
+    let depositor = Keypair::new().pubkey().to_string();
+    let sponsor = Keypair::new().pubkey().to_string();
+    let funded = block_on(wallet.prepare_deposit(
+        sol(500),
+        Some(depositor.clone()),
+        Some(sponsor.clone()),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(funded.fee_payer(), sponsor);
+    assert_eq!(funded.signers(), [sponsor, depositor.clone()]);
+    assert_eq!(
+        funded.operation(),
+        Operation::Deposit {
+            depositor: depositor.clone(),
+            deposits: sol(500),
+            created_spl_interfaces: Vec::new(),
+        }
+    );
+
+    // The same deposit as its instructions, for a transaction the
+    // application builds itself.
+    let built = block_on(wallet.deposit_instructions(sol(500), Some(depositor.clone()))).unwrap();
+    assert_eq!(built.depositor, depositor);
+    assert_eq!(built.deposits, sol(500));
+    assert!(built.created_spl_interfaces.is_empty());
+    assert_eq!(built.instructions.len(), 1);
+    let signers: Vec<&str> = built.instructions[0]
+        .accounts
+        .iter()
+        .filter(|meta| meta.is_signer)
+        .map(|meta| meta.pubkey.as_str())
+        .collect();
+    assert_eq!(signers, [depositor.as_str()]);
+
+    // An asset named twice and a malformed mint are refused as data.
+    let twice = [sol(1), sol(2)].concat();
+    assert_eq!(
+        block_on(wallet.prepare_deposit(twice, None, None, None)).err(),
+        Some(WalletError::DuplicateDepositAsset { mint: None })
+    );
+    let malformed = vec![spr_uniffi::DepositAmount {
+        mint: Some("not a mint".into()),
+        amount: 1,
+    }];
+    assert_eq!(
+        block_on(wallet.deposit_instructions(malformed, None)).err(),
+        Some(WalletError::InvalidPubkey {
+            value: "not a mint".into()
+        })
     );
 
     // Sign for external broadcast, then reconcile.

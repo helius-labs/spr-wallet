@@ -23,7 +23,9 @@ fn register_deposit_transfer_and_receive() {
     let sender_before = private_sol(&sender_wallet);
     let recipient_before = private_sol(&recipient_wallet);
 
-    let pending = sender_wallet.prepare_deposit(None, DEPOSIT, None).unwrap();
+    let pending = sender_wallet
+        .prepare_deposit(deposit_of(None, DEPOSIT), None, None, None)
+        .unwrap();
     let deposit = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(private_sol(&sender_wallet), sender_before + DEPOSIT);
     newest(&sender_wallet, deposit, HistoryKind::Deposit, DEPOSIT);
@@ -92,7 +94,9 @@ fn register_deposit_transfer_and_receive() {
     );
 
     // Two transfers prepared before either is sent reserve disjoint UTXOs.
-    let pending = sender_wallet.prepare_deposit(None, SPLIT, None).unwrap();
+    let pending = sender_wallet
+        .prepare_deposit(deposit_of(None, SPLIT), None, None, None)
+        .unwrap();
     submit(&sender_wallet, &[&sender], pending);
     let recipient_before = private_sol(&recipient_wallet);
     let first = private_transfer(&sender_wallet, &recipient, SPLIT);
@@ -116,7 +120,9 @@ fn pays_two_recipients_in_one_transfer() {
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);
     if private_sol(&sender_wallet) < SPLIT * 3 {
-        let pending = sender_wallet.prepare_deposit(None, DEPOSIT, None).unwrap();
+        let pending = sender_wallet
+            .prepare_deposit(deposit_of(None, DEPOSIT), None, None, None)
+            .unwrap();
         submit(&sender_wallet, &[&sender], pending);
     }
     let sender_before = private_sol(&sender_wallet);

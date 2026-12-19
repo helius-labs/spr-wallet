@@ -23,6 +23,8 @@ pub enum WalletError {
     AmountZero,
     #[error("spend must include at least one payment")]
     NoPayments,
+    #[error("deposit names {mint} more than once")]
+    DuplicateDepositAsset { mint: Pubkey },
     #[error("fewer than two free plain UTXOs of {mint} to merge")]
     NothingToMerge { mint: Pubkey },
     #[error("merging is not enabled for this account")]

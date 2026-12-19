@@ -188,9 +188,9 @@ pub enum Operation {
         enabled: bool,
     },
     Deposit {
-        mint: Option<String>,
-        amount: u64,
-        creates_spl_interface: bool,
+        depositor: String,
+        deposits: Vec<DepositAmount>,
+        created_spl_interfaces: Vec<String>,
     },
     Spend {
         mint: Option<String>,
@@ -201,6 +201,41 @@ pub enum Operation {
         mint: Option<String>,
         amount: u64,
     },
+}
+
+/// One asset of a deposit: `amount` of `mint` in base units, SOL when `mint`
+/// is `None`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DepositAmount {
+    pub mint: Option<String>,
+    pub amount: u64,
+}
+
+/// One account an [`Instruction`] names.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AccountMeta {
+    pub pubkey: String,
+    pub is_signer: bool,
+    pub is_writable: bool,
+}
+
+/// A Solana instruction, for a caller that builds the transaction itself.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Instruction {
+    pub program_id: String,
+    pub accounts: Vec<AccountMeta>,
+    pub data: Vec<u8>,
+}
+
+/// The pool's instructions of a deposit into this wallet's private balance:
+/// the creation of each interface in `created_spl_interfaces`, then the one
+/// `deposit`. The depositor signs every one.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DepositInstructions {
+    pub instructions: Vec<Instruction>,
+    pub depositor: String,
+    pub deposits: Vec<DepositAmount>,
+    pub created_spl_interfaces: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -339,6 +374,57 @@ impl From<&spr_wallet::Payment> for Payment {
     }
 }
 
+impl TryFrom<DepositAmount> for spr_wallet::DepositAmount {
+    type Error = WalletError;
+
+    fn try_from(deposit: DepositAmount) -> Result<Self, Self::Error> {
+        Ok(Self {
+            mint: parse_opt_pubkey(deposit.mint)?,
+            amount: deposit.amount,
+        })
+    }
+}
+
+impl From<&spr_wallet::DepositAmount> for DepositAmount {
+    fn from(deposit: &spr_wallet::DepositAmount) -> Self {
+        Self {
+            mint: deposit.mint.as_ref().and_then(mint_name),
+            amount: deposit.amount,
+        }
+    }
+}
+
+impl From<spr_wallet::DepositInstructions> for DepositInstructions {
+    fn from(built: spr_wallet::DepositInstructions) -> Self {
+        Self {
+            instructions: built
+                .instructions
+                .into_iter()
+                .map(|instruction| Instruction {
+                    program_id: instruction.program_id.to_string(),
+                    accounts: instruction
+                        .accounts
+                        .into_iter()
+                        .map(|meta| AccountMeta {
+                            pubkey: meta.pubkey.to_string(),
+                            is_signer: meta.is_signer,
+                            is_writable: meta.is_writable,
+                        })
+                        .collect(),
+                    data: instruction.data,
+                })
+                .collect(),
+            depositor: built.depositor.to_string(),
+            deposits: built.deposits.iter().map(DepositAmount::from).collect(),
+            created_spl_interfaces: built
+                .created_spl_interfaces
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
+}
+
 impl From<&spr_wallet::Operation> for Operation {
     fn from(operation: &spr_wallet::Operation) -> Self {
         match operation {
@@ -347,13 +433,16 @@ impl From<&spr_wallet::Operation> for Operation {
             },
             spr_wallet::Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
             spr_wallet::Operation::Deposit {
-                mint,
-                amount,
-                creates_spl_interface,
+                depositor,
+                deposits,
+                created_spl_interfaces,
             } => Self::Deposit {
-                mint: mint_name(mint),
-                amount: *amount,
-                creates_spl_interface: *creates_spl_interface,
+                depositor: depositor.to_string(),
+                deposits: deposits.iter().map(DepositAmount::from).collect(),
+                created_spl_interfaces: created_spl_interfaces
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             },
             spr_wallet::Operation::Spend {
                 mint,

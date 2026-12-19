@@ -18,7 +18,7 @@ It holds no Solana signing key, signs nothing, and proves nothing locally.
 | Construction & keys | `derivation_message`, `Wallet::from_derivation_signature`, `Wallet::from_keys`, `Wallet::with_max_spend_inputs`, `owner`, `shielded_address`, `export_keys`, `client`, `asset_registry` |
 | Registration | `registration_status`, `prepare_registration`, `prepare_merging` |
 | Scan | `scan` -> `ScanResult` (`balances`, `balance`, `activity`, `outgoing_recipients`, `spendable_utxos`, `max_spendable`, `unresolved_asset_ids`, `unresolved_mints`) |
-| Prepare | `prepare_deposit`, `prepare_spend`, `prepare_merge` -> `PreparedTransaction` |
+| Prepare | `prepare_deposit`, `prepare_spend`, `prepare_merge` -> `PreparedTransaction`; `deposit_instructions` -> `DepositInstructions` |
 | Lifecycle | `submit`, `signed_transaction`, `reconcile` (`Pending` / `External` / `Signature`), `cancel` |
 | Checkpoint | `export_checkpoint` -> `ExportedCheckpoint`, `restore_checkpoint`: the scan's finalized history as bytes to keep between runs |
 

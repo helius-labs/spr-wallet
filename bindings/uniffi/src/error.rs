@@ -14,6 +14,7 @@ pub enum WalletError {
     TooManyInputTrees { trees: u64, max_trees: u64 },
     AmountZero,
     NoPayments,
+    DuplicateDepositAsset { mint: Option<String> },
     NothingToMerge { mint: Option<String> },
     MergingDisabled,
     IndexerBehind { indexer_slot: u64, rpc_slot: u64 },
@@ -69,6 +70,9 @@ impl From<spr_wallet::WalletError> for WalletError {
             },
             Core::AmountZero => Self::AmountZero,
             Core::NoPayments => Self::NoPayments,
+            Core::DuplicateDepositAsset { mint } => Self::DuplicateDepositAsset {
+                mint: mint_name(&mint),
+            },
             Core::NothingToMerge { mint } => Self::NothingToMerge {
                 mint: mint_name(&mint),
             },

@@ -16,8 +16,8 @@ The library holds no Solana signing key, signs nothing, and proves nothing local
 - `SprWallet`: `open`, `open_with_keys`, `discard`, `shielded_address`, `export_keys`,
   `export_checkpoint`, `restore_checkpoint`,
   `registration_status`, `scan`, `prepare_registration`, `prepare_merging`,
-  `prepare_deposit`, `prepare_spend`, `prepare_merge`, `submit`, `signed_transaction`,
-  `reconcile`, `reconcile_external`, `reconcile_signature`, `cancel`.
+  `prepare_deposit`, `deposit_instructions`, `prepare_spend`, `prepare_merge`, `submit`,
+  `signed_transaction`, `reconcile`, `reconcile_external`, `reconcile_signature`, `cancel`.
 - `PreparedTransaction`: immutable handle exposing `operation`, `fee_payer`,
   `last_valid_block_height`, `message`, `priority_fee_lamports`, `signers`.
 - `SprTransport`: foreign async trait with one `send(request)` method.

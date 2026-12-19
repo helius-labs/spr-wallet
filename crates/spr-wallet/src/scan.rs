@@ -155,13 +155,16 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     /// holds; `false` when the wallet already holds one at least as far
     /// along.
     ///
-    /// Bytes that are malformed, of another version or of other keys fail
-    /// with [`WalletError::InvalidScanCheckpoint`] and change nothing: the
-    /// next scan then reads the whole history, which is always right.
+    /// Bytes that are malformed, of another version, of other keys, or that
+    /// changed since they were exported fail with
+    /// [`WalletError::InvalidScanCheckpoint`] and change nothing: the next
+    /// scan then reads the whole history, which is always right.
     ///
     /// A checkpoint is of one cluster, and does not say which. The
     /// application keeps one per cluster. It is also trusted as the wallet's
-    /// own earlier reading: a caller restores only bytes it stored itself.
+    /// own earlier reading: the bytes carry a digest that catches damage,
+    /// not a party that rewrites them, so a caller restores only bytes it
+    /// stored itself.
     pub fn restore_checkpoint(&self, bytes: &[u8]) -> Result<bool, WalletError> {
         let checkpoint = ScanCheckpoint::import(bytes).ok_or(WalletError::InvalidScanCheckpoint)?;
         if !checkpoint.is_of(&self.keys)? {
